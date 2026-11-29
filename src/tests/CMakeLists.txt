@@ -297,4 +297,9 @@ if(TARGET welle-io)
         list(APPEND receiver_tests hw.v4l2)
     endif()
     set_tests_properties(${receiver_tests} PROPERTIES RESOURCE_LOCK receiver)
+
+    # On Windows the station logos of all test processes are in one folder
+    # (QStandardPaths test mode, gui/gui_test_main.h): the tests that store
+    # logos and expect none at the start must not run at the same time
+    set_tests_properties(gui.ui.playback gui.ui.stations PROPERTIES RESOURCE_LOCK station_logos)
 endif()

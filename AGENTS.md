@@ -262,11 +262,14 @@ add them for new texts.
 * `ChartView.theme` has no change signal.
 * Click only after animations (drawer, StackView) have finished:
   `waitForPage()`, wait for `position >= 1`.
-* GUI tests run with their own temporary `XDG_CONFIG_HOME` and
-  `XDG_DATA_HOME` (`gui_test_main.h`), so they neither read nor change the
-  settings and caches (e.g. station logos) of an installed welle.io. New
-  persistent data has to go below these directories (`QSettings`,
-  `QStandardPaths`).
+* GUI tests run with their own temporary settings and data folders
+  (`isolateUserData()` in `gui_test_main.h`), so they neither read nor change
+  the settings and caches (e.g. station logos) of an installed welle.io.
+  `XDG_*` only works on Linux: the tests use INI settings (`QSettings::setPath`)
+  everywhere and the `QStandardPaths` test mode on macOS and Windows. New
+  persistent data has to use `QSettings` or `QStandardPaths`.
+* Qt splits `QT_QPA_PLATFORM` options at `:`, so Windows paths with a drive
+  letter can't be passed there (offscreen `configfile`).
 * `QStandardPaths::AppDataLocation` is `~/.local/share/welle.io/welle.io`
   (organization and application name are both "welle.io"); the station
   logos are in its `logos/` folder.
