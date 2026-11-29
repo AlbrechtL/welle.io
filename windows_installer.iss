@@ -27,8 +27,8 @@
 
 [Setup]
 AppName=welle.io
-AppVersion=3.0-unstable-{#GitHash}
-;AppVersion=2.7-{#GitHash}
+AppVersion=3.0-dev-{#GitHash}
+;AppVersion=3.0-{#GitHash}
 WizardStyle=modern
 DefaultDirName={autopf}\welle.io
 DefaultGroupName=welle.io
