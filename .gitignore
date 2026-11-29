@@ -1,4 +1,9 @@
 *~
+*.autosave
+.*.swp
+.DS_Store
+__pycache__/
+*.pyc
 /.idea/
 /cmake-build-debug/
 build/
@@ -6,14 +11,8 @@ build-*/
 builddir/
 .flatpak-builder/
 repo/
-Makefile
-welle-io
-*.o
-moc*cpp
 CMakeCache.txt
 CMakeFiles/
-moc_predefs.h
-qrc_resources.cpp
 CMakeLists.txt.user*
 cmake_install.cmake
 cmake_uninstall.cmake

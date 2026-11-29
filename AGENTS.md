@@ -52,6 +52,9 @@ cmake --build build -j$(nproc)
   `builddir/var/run -> /run`. Remove `builddir/` (ask first) or configure a
   copy without it.
 * New QML files must be added to `src/welle-gui/resources.qrc`.
+* The versions of Qt and the third-party libraries are pinned in several
+  files (workflows, Flatpak manifest, vcpkg, docs). To check or upgrade them
+  use the skill `upgrade-dependencies` (`.claude/skills/upgrade-dependencies/`).
 
 ## Website
 
@@ -254,8 +257,6 @@ add them for new texts.
 
 ## Pitfalls seen in this code base
 
-* `.gitignore` ignores `ui_*.h` (uic output). New files with that name
-  pattern need an exception, otherwise they are silently not committed.
 * QTest installs its own message handler in `qExec()`; a handler installed
   before is replaced (the UI harness installs its QML warning collector when
   the UI starts).

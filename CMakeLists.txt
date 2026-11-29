@@ -20,7 +20,7 @@ option(BUILD_WELLE_CLI   "Build welle-cli"                       ON  )
 option(LIBWELLE_STATIC   "Build the welle library as static"     ON  )
 option(WITH_APP_BUNDLE   "Enable Application Bundle for macOS"   ON  )
 option(KISS_FFT          "KISS FFT instead of FFTW"              OFF )
-option(PROFILING         "Enable profiling (see README.md)"      OFF )
+option(PROFILING         "Enable profiling (see docs/development/building.md)" OFF )
 option(AIRSPY            "Compile with Airspy support"           ON )
 option(RTLSDR            "Compile with RTL-SDR support"          ON )
 option(SOAPYSDR          "Compile with SoapySDR support"         OFF )
@@ -289,7 +289,6 @@ set(backend_sources
     src/backend/uep-protection.cpp
     src/backend/viterbi.cpp
     src/various/Socket.cpp
-    src/various/Xtan2.cpp
     src/various/channels.cpp
     src/various/library_versions.cpp
     src/various/fft.cpp
