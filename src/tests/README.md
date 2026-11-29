@@ -298,7 +298,8 @@ simulates an existing installation.
 
 The screenshots are not compared with references, because fonts differ
 between systems; they are for looking at the user interface, e.g. in a pull
-request. GitHub Actions uploads them as the artifact `ui-screenshots`.
+request. GitHub Actions uploads them as the artifacts
+`ui-screenshots-<platform>-<architecture>`.
 
 The tests render with OpenGL if the system has it (also without a display,
 e.g. Mesa), so that they look like welle-io on a desktop with shadows.
@@ -362,22 +363,52 @@ before (`sample`, `welle-io.sample.txt` in the logs).
 
 ## GitHub Actions
 
-`.github/workflows/tests.yml` checks out the test data repository with the
-secret `WELLE_TEST_DATA_TOKEN` (read access to that repository). The
-repository variable `WELLE_TEST_DATA_REPO` can point to another location
-than `AlbrechtL/welle.io-test-data`. Without the secret, e.g. for pull
-requests from forks, the tests that need recordings are skipped. The package
-workflows (`linux.yml`, `macos.yml`, `windows.yml`) use the same secret
-for their smoke test and only check out the files of `odr_dabmod`
-(sparse checkout); without it the smoke test is skipped with a warning.
+Every platform workflow builds welle.io with the tests, runs **all** of them
+with all recordings (`ctest` without a label), then creates the package,
+runs its smoke test (see above) and publishes it. A failing test stops the
+nightly upload of that platform.
 
-`windows.yml` also runs `ctest -L "unit|backend"` with all recordings in its
-build job, for x64 and ARM64 (MSVC builds). On Windows the receiver's short
-sleeps are rounded up to the timer interval (15.6 ms), so the recording
-harness sets a timer resolution of 1 ms while it decodes; recordings with
-many services still take longer than on Linux. Qt Test writes to the
-debugger instead of the console when the process has no console window, so
-the workflow sets `QT_FORCE_STDERR_LOGGING=1`.
+| Workflow, job | Platform | Tests |
+|---|---|---|
+| `linux.yml`, `test` | Ubuntu 24.04 x86_64 and arm64, Qt 6.12 | all; `-L gui` again with `QT_QUICK_BACKEND=software` |
+| `macos.yml`, `build` | macOS 15 arm64 and Intel | all |
+| `windows.yml`, `build` | Windows x64 and ARM64 (MSVC, vcpkg) | all |
+
+The GUI tests use the `offscreen` platform everywhere. It has OpenGL only on
+Linux (Mesa), so on macOS and Windows they render with Qt Quick's software
+renderer. A test that can't work on a platform skips itself there with
+`QSKIP` and the reason; the workflows don't exclude tests.
+
+The workflows run on pushes to `master` and `next*` and on pull requests.
+Pull requests only build and test, signing and the nightly upload only run
+for pushes. A new push to a pull request cancels its previous run.
+
+The results are uploaded as `test-results-<platform>-<architecture>`
+(JUnit XML) and the screenshots as `ui-screenshots-<platform>-<architecture>`.
+
+### Test data in the workflows
+
+The composite action `.github/actions/test-data` checks out the test data
+repository with the secret `WELLE_TEST_DATA_TOKEN` (read access to that
+repository). The repository variable `WELLE_TEST_DATA_REPO` can point to
+another location than `AlbrechtL/welle.io-test-data`. With `clips: all` it
+unpacks every recording and sets `WELLE_TEST_DATA_DIR`; with `clips: smoke`
+(package tests) it only checks out `odr_dabmod`. Without the secret, e.g.
+for pull requests from forks, it writes a warning, the tests that need
+recordings are skipped and so are the smoke tests (output `available`).
+
+The workflows always use the newest commit of the test data repository, for
+every branch of welle.io. Expectations in `manifest.json` must therefore be
+met by `next`: an improvement of the decoder on a feature branch can only
+tighten them after it has been merged.
+
+### Windows
+
+On Windows the receiver's short sleeps are rounded up to the timer interval
+(15.6 ms), so the recording harness sets a timer resolution of 1 ms while it
+decodes; recordings with many services still take longer than on Linux. Qt
+Test writes to the debugger instead of the console when the process has no
+console window, so the workflow sets `QT_FORCE_STDERR_LOGGING=1`.
 
 ---
 

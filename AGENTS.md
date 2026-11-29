@@ -88,8 +88,10 @@ decoded audio into welle.io**, welle.io only contains the test code.
   with `scripts/prepare_test_data.py --unpack`.
 * The tests find the data with `WELLE_TEST_DATA_DIR` (environment variable or
   CMake cache variable). Without it the tests that need recordings skip.
-* GitHub Actions (`.github/workflows/tests.yml`) checks the repository out
-  with the secret `WELLE_TEST_DATA_TOKEN`.
+* GitHub Actions checks the repository out with the secret
+  `WELLE_TEST_DATA_TOKEN` (composite action `.github/actions/test-data`).
+  CI always uses the newest test data commit: limits in `manifest.json` must
+  be met by `next`, not only by a feature branch.
 * Useful clips: `odr_dabmod` (synthetic, DAB + DAB+, DLS, slides; the main
   clip of the UI tests), `uk_11d_2020` (real, with programme types),
   `au_syd_9a` (24 services).
@@ -136,6 +138,12 @@ CTest, details in `src/tests/README.md`.
   runs again.
 * Prove that a new test can fail (e.g. by breaking the code temporarily),
   then restore the code.
+* CI runs all tests on Linux (x86_64, arm64; GUI also with the software
+  renderer), macOS (arm64, Intel) and Windows (x64, ARM64) in the build job
+  of `linux.yml`, `macos.yml` and `windows.yml`, before packaging. A test
+  that can't work on a platform skips itself (`QSKIP` with the reason), the
+  workflows don't exclude tests. See "GitHub Actions" in
+  `src/tests/README.md`.
 * The package workflows install the packages and run
   `src/tests/smoke/smoke_test.py` with `welle-io --smoke-test` (CTest
   `gui.smoke_option` runs it with the build). See "Smoke tests of the
