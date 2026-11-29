@@ -41,7 +41,7 @@ same change.
 | Qt (CI and development) | `.github/workflows/linux.yml` (job `test`, `version:`), `macos.yml` (`version:`), `windows.yml` (`env.QT_VERSION`); `README.md`, `AGENTS.md`, `docs/development/building.md` (several), `.vscode/settings.json` (`~/Qt/<ver>/gcc_64`); `src/tests/README.md` CI table (only `6.x`) | download.qt.io/official_releases/qt/ |
 | aqtinstall pin | `windows.yml` `aqtsource` (git commit) and its comment | PyPI `aqtinstall` |
 | KDE runtime | `io.welle.welle-gui.yml` `runtime-version` | `flatpak remote-ls --user flathub --runtime` |
-| Flatpak modules | `io.welle.welle-gui.yml`: libfaad (`debian/<ver>-<rev>` on salsa), librtlsdr, libairspy, libhackrf, SoapySDR by `tag:`; SoapyHackRF, SoapyRemote, mirisdr by `commit:` | `git ls-remote --tags <url>` |
+| Flatpak modules | `io.welle.welle-gui.yml`: libfaad (`debian/<ver>-<rev>` on salsa; since 2.12 it needs the `faac` module, FAAC 3 `faac-<ver>`: upgrade both together), librtlsdr, libairspy, libhackrf, SoapySDR by `tag:`; SoapyHackRF, SoapyRemote, mirisdr by `commit:` | `git ls-remote --tags <url>` |
 | vcpkg (Windows libraries) | `vcpkg.json` `builtin-baseline` (commit of a vcpkg release tag `YYYY.MM.DD`) | `git ls-remote --tags https://github.com/microsoft/vcpkg` |
 | airspy vcpkg port | `cmake/vcpkg-ports/airspy/vcpkg.json` `version`, `portfile.cmake` `SHA512`; same version as the Flatpak libairspy tag | GitHub tags of airspyone_host |
 | Zadig | `windows.yml` `ZADIG_URL` and `ZADIG_SHA256` | GitHub releases of pbatard/libwdi |

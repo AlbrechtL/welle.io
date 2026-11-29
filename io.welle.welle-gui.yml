@@ -16,6 +16,20 @@ finish-args:
 modules:
   - shared-modules/linux-audio/fftw3f.json
 
+  # libfaad 2.12 is a compatibility layer over libfaad3 and libfaar from FAAC
+  # 3; only the decoder libraries are needed
+  - name: faac
+    buildsystem: meson
+    config-opts:
+      - '-Dencoder=false'
+      - '-Dfrontend=false'
+      - '-Dmuxer=false'
+      - '-Dresampler=false'
+    sources:
+      - type: git
+        url: 'https://github.com/FreewareAdvancedAudio/faac.git'
+        tag: faac-3.0.1
+
   - name: libfaad
     buildsystem: cmake-ninja
     config-opts:
@@ -23,7 +37,7 @@ modules:
     sources:
       - type: git
         url: 'https://salsa.debian.org/multimedia-team/faad2.git'
-        tag: debian/2.11.2-1
+        tag: debian/2.12.0-1
 
   - name: librtlsdr
     buildsystem: cmake-ninja
