@@ -55,6 +55,9 @@ cmake --build build -j$(nproc)
 * The versions of Qt and the third-party libraries are pinned in several
   files (workflows, Flatpak manifest, vcpkg, docs). To check or upgrade them
   use the skill `upgrade-dependencies` (`.claude/skills/upgrade-dependencies/`).
+* The welle.io version is also named in several files (`_current_version`,
+  `vcpkg.json`, installer, `linux.yml`, man pages). To change it use the
+  skill `bump-version` (`.claude/skills/bump-version/`).
 
 ## Website
 
