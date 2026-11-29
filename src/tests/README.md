@@ -372,7 +372,7 @@ nightly upload of that platform.
 |---|---|---|
 | `linux.yml`, `test` | Ubuntu 24.04 x86_64 and arm64, Qt 6.12 | all; `-L gui` again with `QT_QUICK_BACKEND=software` |
 | `macos.yml`, `build` | macOS 15 arm64 and Intel | all |
-| `windows.yml`, `build` | Windows x64 and ARM64 (MSVC, vcpkg) | all |
+| `windows.yml`, `build` | Windows x64 and ARM64 (MSVC, vcpkg) | all; no `cli.*`, the Windows build has no welle-cli |
 
 The GUI tests use the `offscreen` platform everywhere. It has OpenGL only on
 Linux (Mesa), so on macOS and Windows they render with Qt Quick's software

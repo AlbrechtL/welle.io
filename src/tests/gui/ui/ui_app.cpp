@@ -376,19 +376,27 @@ bool UiApp::click(QQuickItem* item, Qt::MouseButton button)
         return false;
     }
     scrollIntoView(item);
-    const QPointF center = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+    QPointF center = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
     if (center.x() < 0 || center.y() < 0 || center.x() >= mainWindow->width() || center.y() >= mainWindow->height()) {
         qWarning().noquote() << "Cannot click" << describe(item) << "- center" << center << "outside the window";
         return false;
     }
 
     // Something else (a popup, the dimmed window behind a drawer, an item
-    // scrolled over it) would get the click
-    QQuickItem* hit = topmostItemAt(mainWindow->contentItem(), center);
-    bool hitsItem = false;
-    for (QQuickItem* i = hit; i; i = i->parentItem())
-        hitsItem |= (i == item);
-    if (hit && !hitsItem) {
+    // scrolled over it) would get the click. A popup that is still in its
+    // enter transition (opacity 0 in the first frames) isn't hit yet either:
+    // wait a little, on slow machines the transition takes longer.
+    QQuickItem* hit = nullptr;
+    auto hitsItem = [&] {
+        center = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+        hit = topmostItemAt(mainWindow->contentItem(), center);
+        for (QQuickItem* i = hit; i; i = i->parentItem()) {
+            if (i == item)
+                return true;
+        }
+        return !hit;
+    };
+    if (!waitFor(hitsItem, 2000)) {
         qWarning().noquote() << "Cannot click" << describe(item) << "- covered by" << describe(hit);
         return false;
     }
