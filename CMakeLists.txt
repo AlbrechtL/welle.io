@@ -76,6 +76,7 @@ endif()
 
 if(BUILD_WELLE_IO)
     find_package(Qt6 COMPONENTS Widgets Quick QuickControls2 Multimedia Charts Qml Svg REQUIRED)
+    find_package(Qt6 COMPONENTS LinguistTools REQUIRED) # translations (lupdate, lrelease)
     set(CMAKE_AUTOMOC ON)
     if(ANDROID AND Qt6Core_VERSION VERSION_LESS 6.8.0)
         # Woraround for QTBUG-106466
@@ -467,6 +468,54 @@ if(BUILD_WELLE_IO)
         qt_add_resources(welle_io_sources src/welle-gui/resources.qrc)
         qt_add_executable (${executableName} MANUAL_FINALIZATION ${welle_io_sources} ${EXTRA_MOCS})
     endif()
+
+    # Translations. "cmake --build build --target update_translations" runs
+    # lupdate and updates the .ts files, the build compiles them to .qm files
+    # (lrelease) and embeds them as :/i18n/<language>.qm. lupdate scans a
+    # fixed list of files, the same on every platform: with the sources of
+    # the targets, texts of files that are only built on some platforms
+    # (Android, V4L2, MPRIS) would become obsolete.
+    set(welle_io_ts_files
+        src/welle-gui/i18n/de_DE.ts
+        src/welle-gui/i18n/it_IT.ts
+        src/welle-gui/i18n/hu_HU.ts
+        src/welle-gui/i18n/nb_NO.ts
+        src/welle-gui/i18n/fr_FR.ts
+        src/welle-gui/i18n/pl_PL.ts
+        src/welle-gui/i18n/ru_RU.ts
+        src/welle-gui/i18n/nl_NL.ts
+        src/welle-gui/i18n/es_ES.ts
+    )
+    file(GLOB_RECURSE welle_io_translation_sources CONFIGURE_DEPENDS
+        src/welle-gui/*.cpp src/welle-gui/*.h src/welle-gui/*.qml
+        src/input/*.cpp src/backend/*.cpp
+    )
+    qt_add_lupdate(
+        TS_FILES ${welle_io_ts_files}
+        SOURCES ${welle_io_translation_sources}
+        LUPDATE_TARGET update_translations
+        NO_GLOBAL_TARGET
+    )
+    # OUTPUT_LOCATION instead of QM_OUTPUT_DIRECTORY, which Qt 6.8 lacks
+    set(welle_io_qm_dir ${CMAKE_CURRENT_BINARY_DIR}/i18n)
+    set_source_files_properties(${welle_io_ts_files}
+        PROPERTIES OUTPUT_LOCATION ${welle_io_qm_dir})
+    qt_add_lrelease(
+        TS_FILES ${welle_io_ts_files}
+        QM_FILES_OUTPUT_VARIABLE welle_io_qm_files
+        LRELEASE_TARGET release_translations
+        NO_GLOBAL_TARGET
+    )
+
+    # Embeds the .qm files into a target (welle-io, the GUI tests)
+    function(welle_add_translations target)
+        qt_add_resources(${target} "welle_translations"
+            PREFIX "/i18n"
+            BASE ${welle_io_qm_dir}
+            FILES ${welle_io_qm_files})
+        add_dependencies(${target} release_translations)
+    endfunction()
+    welle_add_translations(${executableName})
 
     if(ANDROID)
         # Compute version code from CURRENT_VERSION value

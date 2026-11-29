@@ -91,15 +91,6 @@
         <file>icons/welle_io_icons/scalable/stop.svg</file>
         <file>icons/welle_io_icons/scalable/thanks.svg</file>
         <file>icons/welle_io_icons/scalable/tune.svg</file>
-        <file>i18n/de_DE.qm</file>
-        <file>i18n/it_IT.qm</file>
-        <file>i18n/hu_HU.qm</file>
-        <file>i18n/nb_NO.qm</file>
-        <file>i18n/fr_FR.qm</file>
-        <file>i18n/pl_PL.qm</file>
-        <file>i18n/ru_RU.qm</file>
-        <file>i18n/nl_NL.qm</file>
-        <file>i18n/es_ES.qm</file>
         <file>icons/icon.png</file>
         <file>../../AUTHORS</file>
         <file>../../THANKS</file>

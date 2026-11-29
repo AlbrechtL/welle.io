@@ -10,16 +10,18 @@ Makefile
 welle-io
 *.o
 moc*cpp
-.qmake.stash
 CMakeCache.txt
 CMakeFiles/
 moc_predefs.h
 qrc_resources.cpp
-welle.io.pro.user
+CMakeLists.txt.user*
 cmake_install.cmake
 cmake_uninstall.cmake
 install_manifest.txt
 .qtcreator/
+
+# Built from i18n/*.ts (lrelease), not committed
+src/welle-gui/i18n/*.qm
 
 # MkDocs output of the website (mkdocs build)
 /site/

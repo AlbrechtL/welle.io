@@ -4,7 +4,9 @@
 
 The following libraries and their development files are needed:
 
-* Qt 6.8 or newer (with Qt Charts and Qt Multimedia)
+* Qt 6.8 or newer (with Qt Charts, Qt Multimedia and the Qt Linguist tools,
+  which are part of every Qt installation from the Qt installer; Debian and
+  Ubuntu packages: `qt6-tools-dev` and `qt6-l10n-tools`)
 * libfftw3
 * libfaad
 * librtlsdr
@@ -46,8 +48,8 @@ Ubuntu 24.04).
     git clone https://github.com/AlbrechtL/welle.io.git
     ```
 
-5. Start Qt Creator and open the project file `welle.io.pro` in the folder
-   `welle.io`, or build with [CMake](#cmake).
+5. Start Qt Creator and open the file `CMakeLists.txt` in the folder
+   `welle.io`, or build with [CMake](#cmake) on the command line.
 6. Build welle.io
 7. Run welle.io and enjoy it
 
@@ -268,9 +270,10 @@ line tool that does not require Qt.
         is `~/Qt`. (On Windows, use the presets, see [Windows 11](#windows-11).)
 
         Make sure the following components are selected in the installer for
-        your Qt version: *Desktop (gcc_64 / macOS)*,
-        *Qt Multimedia* and *Qt Charts* (under *Additional Libraries*). You
-        can add missing components later with the *Qt Maintenance Tool*.
+        your Qt version: *Desktop (gcc_64 / macOS)* (contains the Qt
+        Linguist tools that compile the translations), *Qt Multimedia* and
+        *Qt Charts* (under *Additional Libraries*). You can add missing
+        components later with the *Qt Maintenance Tool*.
 
         === "Linux"
 

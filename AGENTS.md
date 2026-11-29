@@ -44,14 +44,14 @@ cmake -B build -DBUILD_TESTS=ON \
 cmake --build build -j$(nproc)
 ```
 
-* `BUILD_WELLE_IO` (GUI) is on by default. Qt 6.8 or newer is required.
+* `BUILD_WELLE_IO` (GUI) is on by default. Qt 6.8 or newer is required,
+  including the Qt Linguist tools (`Qt6LinguistTools`, compiles the
+  translations). CMake is the only build system, there are no qmake files.
 * If a `builddir/` (flatpak-builder output) exists in the repository,
   configuring with the GUI hangs: qmlimportscanner follows
   `builddir/var/run -> /run`. Remove `builddir/` (ask first) or configure a
   copy without it.
-* New QML files must be added to `src/welle-gui/resources.qrc`; new QML
-  folders also to the wildcards in `src/welle-gui/welle-gui.pro` (used by
-  lupdate).
+* New QML files must be added to `src/welle-gui/resources.qrc`.
 
 ## Website
 
@@ -236,10 +236,16 @@ Structure and conventions: `src/welle-gui/QML/README.md`. In short:
 `src/welle-gui/i18n/*.ts`. After changing or moving texts:
 
 ```sh
-cd src/welle-gui
-PATH=$HOME/Qt/6.12.0/gcc_64/bin:$PATH lupdate-pro welle-gui.pro
-PATH=$HOME/Qt/6.12.0/gcc_64/bin:$PATH lrelease-pro welle-gui.pro
+cmake --build build --target update_translations   # lupdate
 ```
+
+The build compiles the `.ts` files into `.qm` files (lrelease) and embeds
+them as `:/i18n/<language>.qm` into welle-io and the GUI tests
+(`welle_add_translations()` in `CMakeLists.txt`); `.qm` files are not
+committed. lupdate scans a fixed file list (`welle_io_translation_sources`),
+the same on every platform, so texts of platform specific files (Android,
+V4L2) don't become obsolete. Qt 6.8 has no `QM_OUTPUT_DIRECTORY` for
+`qt_add_lrelease`; the `.ts` files use the `OUTPUT_LOCATION` property.
 
 `qsTr()` uses the file name as context, so moving a file moves its texts;
 lupdate's same-text heuristic keeps the translations. Combo box entries use

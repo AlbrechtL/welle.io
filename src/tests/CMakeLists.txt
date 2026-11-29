@@ -243,6 +243,7 @@ if(TARGET welle-io)
         gui/ui/ui_app.cpp
         gui/ui/ui_app.h
         gui/ui/ui_test_case.h)
+    welle_add_translations(welle_gui_objects) # :/i18n/*.qm, as in welle-io
     target_include_directories(welle_gui_objects PUBLIC
         ${CMAKE_SOURCE_DIR}/src/welle-gui
         ${CMAKE_CURRENT_SOURCE_DIR}/gui
