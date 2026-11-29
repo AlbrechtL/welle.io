@@ -72,10 +72,18 @@
   int deg_lambda, el, deg_omega;
   int i, j, r,k;
   data_t u,q,tmp,num1,num2,den,discr_r;
+#if defined(NROOTS_MAX)
+  /* Fixed size arrays: NROOTS is a variable here, and MSVC has no VLAs */
+  data_t lambda[NROOTS_MAX+1], s[NROOTS_MAX];	/* Err+Eras Locator poly
+					 * and syndrome poly */
+  data_t b[NROOTS_MAX+1], t[NROOTS_MAX+1], omega[NROOTS_MAX+1];
+  data_t root[NROOTS_MAX], reg[NROOTS_MAX+1], loc[NROOTS_MAX];
+#else
   data_t lambda[NROOTS+1], s[NROOTS];	/* Err+Eras Locator poly
 					 * and syndrome poly */
   data_t b[NROOTS+1], t[NROOTS+1], omega[NROOTS+1];
   data_t root[NROOTS], reg[NROOTS+1], loc[NROOTS];
+#endif
   int syn_error, count;
 
   /* form the syndromes; i.e., evaluate data(x) at roots of g(x) */

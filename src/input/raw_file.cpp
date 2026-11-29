@@ -32,12 +32,10 @@
 
 #include <string>
 #include <iostream>
-#include <fcntl.h>
+#include <chrono>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/time.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "raw_file.h"
 
@@ -50,10 +48,8 @@
 
 static inline int64_t getMyTime(void)
 {
-    struct timeval tv;
-
-    gettimeofday(&tv, NULL);
-    return ((int64_t)tv.tv_sec * 1000000 + (int64_t)tv.tv_usec);
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 #define INPUT_FRAMEBUFFERSIZE 8 * 32768
