@@ -319,10 +319,10 @@ or broken `cmake --install` rules.
 | `linux.yml`, job `install` | `cmake --install` on Debian 13 (Qt 6.8), build directory removed | welle-io under Xvfb, welle-cli, `.desktop`, AppStream, man pages |
 | `macos.yml`, job `build` | the published `.app` zip, unpacked | welle-io; welle-cli of the build |
 | `macos.yml`, job `package-test` | the macOS 15 `.app` zips, unpacked on macOS 26 (ARM64, Intel) and 27 (ARM64) | welle-io |
-| `windows.yml` | the InnoSetup installer, silent installation | welle-io |
+| `windows.yml`, job `package-test` | the Inno Setup installers (x64, ARM64) on a fresh runner: silent installation for the current user without admin rights, DLL check, uninstallation; x64 also the update of the last release | welle-io |
 
 The smoke test runs before the packages are uploaded, so a broken package
-doesn't reach the nightly server; only `package-test` runs after the upload.
+doesn't reach the nightly server; only the `package-test` job of `macos.yml` runs after the upload.
 The logs are uploaded as artifacts `smoke-test-*`.
 
 `welle-io --raw-file <file> --raw-format <format> --smoke-test <report.json>`
@@ -370,6 +370,14 @@ requests from forks, the tests that need recordings are skipped. The package
 workflows (`linux.yml`, `macos.yml`, `windows.yml`) use the same secret
 for their smoke test and only check out the files of `odr_dabmod`
 (sparse checkout); without it the smoke test is skipped with a warning.
+
+`windows.yml` also runs `ctest -L "unit|backend"` with all recordings in its
+build job, for x64 and ARM64 (MSVC builds). On Windows the receiver's short
+sleeps are rounded up to the timer interval (15.6 ms), so the recording
+harness sets a timer resolution of 1 ms while it decodes; recordings with
+many services still take longer than on Linux. Qt Test writes to the
+debugger instead of the console when the process has no console window, so
+the workflow sets `QT_FORCE_STDERR_LOGGING=1`.
 
 ---
 

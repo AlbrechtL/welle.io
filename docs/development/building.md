@@ -53,123 +53,130 @@ Ubuntu 24.04).
 
 ## Windows 11
 
-This section shows how to compile welle.io on Windows 11 (x86_64) with
-qmake and the MinGW compiler that comes with Qt. This is the same build that
-GitHub Actions uses for the Windows installer
+This section shows how to compile welle.io on Windows 11 with CMake, Visual
+Studio 2022 and Qt for MSVC, for x64 or ARM64 (Windows on Arm). It is the
+same build that GitHub Actions uses for the installers
 (`.github/workflows/windows.yml`). Windows 10 should also work but is not
 tested. The examples use Qt 6.12.0 in `C:\Qt`; replace the version with the
 one you have installed.
 
-!!! note "CMake on Windows"
-    The [CMake](#cmake) build is not set up for Windows: it needs a faad2
-    library, which the Windows libraries below don't contain. Use qmake.
+All libraries except Qt (FFTW, faad2, mpg123, libusb, rtl-sdr, Airspy) are
+built from source by [vcpkg](https://vcpkg.io). `vcpkg.json` lists them and
+pins their versions (`builtin-baseline`); `cmake/vcpkg-ports/airspy` builds
+the Airspy library, for which vcpkg has no port. CMake starts vcpkg itself,
+the first build of the libraries takes a while. welle-cli isn't
+built on Windows.
+
+!!! note "qmake and MinGW"
+    The Windows build used to be made with qmake, MinGW and the prebuilt
+    libraries of the repository `welle.io-win-libs`. This is no longer
+    supported: Qt has no MinGW build for ARM64, and the prebuilt Airspy
+    library needed the Visual C++ 2010 redistributable (admin rights).
 
 ### Install the tools
 
-1. Install [Git for Windows](https://git-scm.com/download/win) (or
-   [TortoiseGit](https://tortoisegit.org)).
-2. Install Qt with the
+1. Install [Git for Windows](https://git-scm.com/download/win).
+2. Install the
+   [Build Tools for Visual Studio 2022](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022)
+   (or Visual Studio 2022) with the workload *Desktop development with C++*.
+   It contains the compiler, CMake and Ninja. For ARM64 also select the
+   component *MSVC v143 - VS 2022 C++ ARM64/ARM64EC build tools*.
+3. Install Qt with the
    [Qt online installer](https://www.qt.io/download-qt-installer-oss). Select
    these components:
-    * *Qt → Qt 6.12.0 → MinGW 13.1.0 64-bit*
+    * *Qt → Qt 6.12.0 → MSVC 2022 64-bit* (x64) or *MSVC 2022 ARM64* (ARM64)
     * *Qt → Qt 6.12.0 → Additional Libraries → Qt Charts*
     * *Qt → Qt 6.12.0 → Additional Libraries → Qt Multimedia*
     * *Qt → Qt 6.12.0 → Qt Shader Tools*
-    * *Qt → Developer and Designer Tools → MinGW 13.1.0 64-bit* (the
-      compiler)
     * *Qt → Developer and Designer Tools → Qt Creator* (optional)
 
     You can add missing components later with the *Qt Maintenance Tool*
-    (`C:\Qt\MaintenanceTool.exe`). MSVC is not supported, because the
-    Windows libraries are made for MinGW.
+    (`C:\Qt\MaintenanceTool.exe`).
+4. Install [Python 3](https://www.python.org/downloads/windows/) (only for
+   the tests with recordings) and, to create the installer,
+   [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
 ### Get the source code
 
-Clone welle.io and the
-[welle.io Windows libraries](https://github.com/AlbrechtL/welle.io-win-libs)
-(FFTW, libusb, rtl-sdr, Airspy, mpg123, LAME) **into the same folder**:
+Clone welle.io and vcpkg, and check out the vcpkg version of
+`builtin-baseline` in `welle.io\vcpkg.json`:
 
 ```powershell
 cd $env:USERPROFILE\Documents\src
 git clone https://github.com/AlbrechtL/welle.io.git
-git clone https://github.com/AlbrechtL/welle.io-win-libs.git
+git clone https://github.com/microsoft/vcpkg.git
+$baseline = (Get-Content welle.io\vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+git -C vcpkg checkout $baseline
+.\vcpkg\bootstrap-vcpkg.bat -disableMetrics
 ```
-
-The result must look like this:
-
-```text
-src\
-├── welle.io\
-└── welle.io-win-libs\
-```
-
-!!! warning "Build directory"
-    The project files find `welle.io-win-libs` with relative paths. The
-    build directory must therefore be **two levels below** `welle.io`, e.g.
-    `welle.io\build\release`. Otherwise linking fails with errors like
-    `cannot find -lfftw3f-3`.
-
-### Build with Qt Creator
-
-1. Start Qt Creator and open `welle.io\welle.io.pro`.
-2. Select the kit *Desktop Qt 6.12.0 MinGW 64-bit* and keep the default
-   build directory (`welle.io\build\Desktop_Qt_6_12_0_MinGW_64_bit-Release`
-   or similar, which is two levels deep).
-3. Add the folder with the Windows libraries to the run environment, so that
-   welle.io finds their DLLs: *Projects → Run → Environment → PATH → Edit*,
-   append `;C:\Users\<you>\Documents\src\welle.io-win-libs\x64`.
-4. Build and run welle.io (*Ctrl+R*).
 
 ### Build on the command line
 
-The commands are for PowerShell, the default shell of Windows 11.
+The CMake presets `windows-x64` and `windows-arm64` (`CMakePresets.json`)
+contain all settings. They need two environment variables: `VCPKG_ROOT`
+(the vcpkg folder) and `QT_ROOT_DIR` (the Qt folder of the compiler).
 
-1. Open PowerShell and put Qt and the MinGW compiler on the `PATH` (this
-   applies to this PowerShell window only)
+1. Open the *x64 Native Tools Command Prompt for VS 2022* (on Windows on
+   Arm: *ARM64 Native Tools Command Prompt for VS 2022*) from the start
+   menu and start PowerShell in it with `powershell`.
+2. Set the environment variables (for this window only)
 
     ```powershell
-    $env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;$env:PATH"
+    $env:VCPKG_ROOT = "$env:USERPROFILE\Documents\src\vcpkg"
+    $env:QT_ROOT_DIR = "C:\Qt\6.12.0\msvc2022_64"    # ARM64: msvc2022_arm64
+    $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
     ```
 
-2. Build welle.io
+3. Configure and build welle.io (ARM64: `windows-arm64`)
 
     ```powershell
     cd $env:USERPROFILE\Documents\src\welle.io
-    mkdir build\release
-    cd build\release
-    qmake ..\..
-    mingw32-make -j8
+    cmake --preset windows-x64
+    cmake --build --preset windows-x64
     ```
 
-    The program is `build\release\src\welle-gui\release\welle-io.exe`.
+    The program is `build\windows-x64\welle-io.exe`; it runs with Qt on the
+    `PATH` (step 2). CMake copies the DLLs of vcpkg next to it.
 
-3. Run it with the DLLs of the Windows libraries on the `PATH`
+4. Run the tests (see [Tests](#tests)); the recordings need
+   `-DWELLE_TEST_DATA_DIR=<folder of welle.io-test-data>` in step 3
 
     ```powershell
-    $env:PATH = "$env:USERPROFILE\Documents\src\welle.io-win-libs\x64;$env:PATH"
-    .\src\welle-gui\release\welle-io.exe
+    ctest --test-dir build\windows-x64 -L "unit|backend" --output-on-failure
     ```
 
-### Make a folder that runs without Qt
+### Build with Qt Creator
 
-To run welle.io on a computer without Qt, copy the program, the Windows
-libraries and the Qt files it needs into one folder (this is what the
-installer contains):
+1. Start Qt Creator and open `welle.io\CMakeLists.txt`. Qt Creator shows the
+   presets of `CMakePresets.json` as kits.
+2. Select *Windows x64 (MSVC, vcpkg)* or *Windows ARM64 (MSVC, vcpkg)* and
+   set `VCPKG_ROOT` and `QT_ROOT_DIR` in *Projects → Build → Build
+   Environment* (or as system environment variables before Qt Creator
+   starts).
+3. Build and run welle.io (*Ctrl+R*).
+
+### Create the installer
+
+`cmake --install` creates a folder that runs on a computer without Qt and
+without Visual C++ redistributable: welle-io.exe, the DLLs of vcpkg, Qt with
+its plugins and QML modules (`windeployqt`) and the Visual C++ runtime DLLs.
+[Inno Setup](https://jrsoftware.org/isinfo.php) makes the installer from it
+(`windows_installer.iss`):
 
 ```powershell
-mkdir deploy
-Copy-Item src\welle-gui\release\welle-io.exe deploy
-Copy-Item ..\..\..\welle.io-win-libs\x64\*.dll deploy
-windeployqt deploy\welle-io.exe --qmldir ..\..\src\welle-gui\QML --no-translations
-Copy-Item C:\Qt\6.12.0\mingw_64\bin\libgcc_s_seh-1.dll deploy
-Copy-Item C:\Qt\6.12.0\mingw_64\bin\libwinpthread-1.dll deploy
-Copy-Item C:\Qt\6.12.0\mingw_64\bin\libstdc++-6.dll deploy
+cmake --install build\windows-x64 --prefix installer
+scripts\windows-check-dlls.ps1 installer x64
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DGitHash=$(git rev-parse --short HEAD) /DArch=x64 /DSourceDir=installer windows_installer.iss
 ```
 
-The last three lines replace MinGW runtime DLLs that `windeployqt` sometimes
-takes from the wrong place. The installer itself is built with
-[Inno Setup](https://jrsoftware.org/isinfo.php) from `windows_installer.iss`;
-see `.github/workflows/windows.yml` for the exact steps.
+`scripts\windows-check-dlls.ps1` checks that every DLL that the files import
+is in the folder or part of Windows, and that all files are built for the
+architecture (`x64` or `arm64`). GitHub Actions also adds Zadig to the
+folder before running Inno Setup.
+
+The installer can be used without admin rights ("Install for me only",
+in `%LOCALAPPDATA%\Programs\welle.io`) or for all users (in Program Files).
+On the command line, `/CURRENTUSER` or `/ALLUSERS` selects the mode.
 
 To receive with an rtl-sdr stick, Windows needs the WinUSB driver, see
 [rtl-sdr](../devices/rtl_sdr.md#windows-set-up).
@@ -258,7 +265,7 @@ line tool that does not require Qt.
         "Qt6"`. Tell CMake where Qt is installed by setting
         `CMAKE_PREFIX_PATH` to the kit directory
         (`<Qt install dir>/<version>/<kit>`). The default install directory
-        is `~/Qt`. (On Windows, use qmake, see [Windows 11](#windows-11).)
+        is `~/Qt`. (On Windows, use the presets, see [Windows 11](#windows-11).)
 
         Make sure the following components are selected in the installer for
         your Qt version: *Desktop (gcc_64 / macOS)*,
