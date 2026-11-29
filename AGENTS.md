@@ -39,7 +39,7 @@ welle.io is a DAB/DAB+ software defined radio: a decoder library
 
 ```sh
 cmake -B build -DBUILD_TESTS=ON \
-      -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.0/gcc_64 \
+      -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.1/gcc_64 \
       -DWELLE_TEST_DATA_DIR=$PWD/../welle.io-test-data
 cmake --build build -j$(nproc)
 ```

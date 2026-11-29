@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  QT_VERSION: '6.12.0'
+  QT_VERSION: '6.12.1'
   # WinUSB driver installer for rtl-sdr and Airspy, part of the installer
   ZADIG_URL: 'https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe'
   ZADIG_SHA256: '4ecaa95df3da3621486a043aef8b3050b8bafe7c901402871e816229ef82039b'

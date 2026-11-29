@@ -32,7 +32,7 @@ If you discovered an issue please open a new [issue](https://github.com/Albrecht
 Quick start on Linux with CMake (Qt 6.8 or newer, see [Building](docs/development/building.md) for the dependencies and for Windows and macOS):
 
 ```
-cmake -B build -DRTLSDR=ON -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.0/gcc_64
+cmake -B build -DRTLSDR=ON -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.1/gcc_64
 cmake --build build -j$(nproc)
 ```
 

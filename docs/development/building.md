@@ -59,7 +59,7 @@ This section shows how to compile welle.io on Windows 11 with CMake, Visual
 Studio 2022 and Qt for MSVC, for x64 or ARM64 (Windows on Arm). It is the
 same build that GitHub Actions uses for the installers
 (`.github/workflows/windows.yml`). Windows 10 should also work but is not
-tested. The examples use Qt 6.12.0 in `C:\Qt`; replace the version with the
+tested. The examples use Qt 6.12.1 in `C:\Qt`; replace the version with the
 one you have installed.
 
 All libraries except Qt (FFTW, faad2, mpg123, libusb, rtl-sdr, Airspy) are
@@ -86,10 +86,10 @@ built on Windows.
 3. Install Qt with the
    [Qt online installer](https://www.qt.io/download-qt-installer-oss). Select
    these components:
-    * *Qt → Qt 6.12.0 → MSVC 2022 64-bit* (x64) or *MSVC 2022 ARM64* (ARM64)
-    * *Qt → Qt 6.12.0 → Additional Libraries → Qt Charts*
-    * *Qt → Qt 6.12.0 → Additional Libraries → Qt Multimedia*
-    * *Qt → Qt 6.12.0 → Qt Shader Tools*
+    * *Qt → Qt 6.12.1 → MSVC 2022 64-bit* (x64) or *MSVC 2022 ARM64* (ARM64)
+    * *Qt → Qt 6.12.1 → Additional Libraries → Qt Charts*
+    * *Qt → Qt 6.12.1 → Additional Libraries → Qt Multimedia*
+    * *Qt → Qt 6.12.1 → Qt Shader Tools*
     * *Qt → Developer and Designer Tools → Qt Creator* (optional)
 
     You can add missing components later with the *Qt Maintenance Tool*
@@ -125,7 +125,7 @@ contain all settings. They need two environment variables: `VCPKG_ROOT`
 
     ```powershell
     $env:VCPKG_ROOT = "$env:USERPROFILE\Documents\src\vcpkg"
-    $env:QT_ROOT_DIR = "C:\Qt\6.12.0\msvc2022_64"    # ARM64: msvc2022_arm64
+    $env:QT_ROOT_DIR = "C:\Qt\6.12.1\msvc2022_64"    # ARM64: msvc2022_arm64
     $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
     ```
 
@@ -278,17 +278,17 @@ line tool that does not require Qt.
         === "Linux"
 
             ```sh
-            cmake .. -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.0/gcc_64
+            cmake .. -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.1/gcc_64
             ```
 
         === "macOS"
 
             ```sh
-            cmake .. -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.0/macos
+            cmake .. -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.1/macos
             ```
 
         Alternatively set the environment variable once:
-        `export CMAKE_PREFIX_PATH=$HOME/Qt/6.12.0/gcc_64`. If you have
+        `export CMAKE_PREFIX_PATH=$HOME/Qt/6.12.1/gcc_64`. If you have
         changed the prefix path after a failed run, delete the `build`
         directory (or `CMakeCache.txt`) first, because CMake caches the
         failed lookup.
