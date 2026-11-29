@@ -17,6 +17,9 @@ target_include_directories(welle_test_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_compile_definitions(welle_test_common PUBLIC
     WELLE_TEST_DATA_DIR_DEFAULT="${WELLE_TEST_DATA_DIR}")
 target_link_libraries(welle_test_common PUBLIC welle Qt6::Core Threads::Threads)
+if(WIN32)
+    target_link_libraries(welle_test_common PUBLIC winmm) # timeBeginPeriod()
+endif()
 
 add_executable(welle-test-probe common/welle_test_probe.cpp)
 target_link_libraries(welle-test-probe PRIVATE welle_test_common)

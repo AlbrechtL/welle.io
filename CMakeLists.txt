@@ -29,8 +29,22 @@ option(FLAC              "Compile with flac support for streaming" OFF )
 option(FDK_AAC           "Use FDK-AAC instead of FAAD"           OFF )
 option(BUILD_TESTS       "Build automated tests (CTest)"         OFF )
 
-add_definitions(-Wall)
-add_definitions(-g)
+if(MSVC)
+    # Windows build with Visual Studio (docs/development/building.md):
+    # Standard C++ (also "and", "not" ...), UTF-8 sources, no warnings about
+    # implicit conversions (like GCC's -Wall), M_PI & co., no deprecation
+    # warnings for the POSIX names of the CRT (fdopen, strdup ...), no
+    # min/max macros of windows.h
+    set(CMAKE_C_STANDARD 11)
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/W3;/utf-8;/wd4244;/wd4267;/wd4305>"
+        "$<$<COMPILE_LANGUAGE:CXX>:/permissive-;/Zc:__cplusplus>")
+    # FFTW_DLL: import the data symbols of the FFTW DLL (fftwf_version)
+    add_compile_definitions(_USE_MATH_DEFINES NOMINMAX FFTW_DLL
+        _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+else()
+    add_definitions(-Wall)
+    add_definitions(-g)
+endif()
 
 if(MINGW)
     add_definitions(-municode)
@@ -237,6 +251,8 @@ include_directories(
     ${KISS_INCLUDE_DIRS}
     ${AAC_INCLUDE_DIRS}
     ${LIBRTLSDR_INCLUDE_DIRS}
+    ${LIBAIRSPY_INCLUDE_DIR}
+    ${MPG123_INCLUDE_DIR}
     ${SoapySDR_INCLUDE_DIRS}
     ${FLACPP_INCLUDE_DIRS}
 )
@@ -296,6 +312,10 @@ set(welle_io_sources
     src/welle-gui/waterfallitem.cpp
 )
 
+if(BUILD_WELLE_IO AND NOT ANDROID)
+    # MPRIS. On Linux Qt6Gui already finds Qt6DBus, on Windows not.
+    find_package(Qt6 COMPONENTS DBus)
+endif()
 if(Qt6DBus_FOUND)
     list(APPEND welle_io_sources
         src/welle-gui/mpris/mpris.cpp
@@ -428,6 +448,9 @@ target_link_libraries(welle PRIVATE
       ${SoapySDR_LIBRARIES}
       ${MPG123_LIBRARIES}
 )
+if(WIN32)
+    target_link_libraries(welle PRIVATE ws2_32) # Winsock (rtl_tcp)
+endif()
 
 if (NOT LIBWELLE_STATIC)
 install(TARGETS welle
@@ -525,6 +548,45 @@ if(BUILD_WELLE_IO)
         )
 
         INSTALL (TARGETS ${executableName} BUNDLE DESTINATION ${GUI_INSTALL_DIR})
+    elseif(WIN32)
+        # Icon and version of welle-io.exe, no console window
+        target_sources(${executableName} PRIVATE src/welle-gui/welle-io.rc)
+        set_target_properties(${executableName} PROPERTIES WIN32_EXECUTABLE TRUE)
+        # Qt writes PROJECT_VERSION into the manifest of welle-io.exe
+        # (qt_finalize_target). It must be numeric: with "3.0-dev" Windows
+        # refuses to start the program ("side-by-side configuration is
+        # incorrect").
+        string(REGEX MATCH "^[0-9]+(\\.[0-9]+)*" PROJECT_VERSION "${CURRENT_VERSION}")
+
+        # "cmake --install" creates the folder of the Windows installer
+        # (windows_installer.iss): welle-io.exe, the DLLs of vcpkg
+        # (X_VCPKG_APPLOCAL_DEPS_INSTALL, CMakePresets.json), Qt (windeployqt)
+        # and the Visual C++ runtime. The runtime DLLs are copied next to
+        # welle-io.exe, so no redistributable has to be installed.
+        if(TARGET Qt6::windeployqt)
+            set(WINDEPLOYQT_EXECUTABLE "$<TARGET_FILE:Qt6::windeployqt>")
+        else()
+            find_program(WINDEPLOYQT_EXECUTABLE windeployqt
+                HINTS "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS}" REQUIRED)
+        endif()
+        INSTALL (TARGETS ${executableName} RUNTIME DESTINATION .)
+        INSTALL (CODE "execute_process(COMMAND \"${WINDEPLOYQT_EXECUTABLE}\"
+            --qmldir \"${CMAKE_CURRENT_SOURCE_DIR}/src/welle-gui/QML\"
+            --no-translations --no-compiler-runtime
+            \"\${CMAKE_INSTALL_PREFIX}/$<TARGET_FILE_NAME:${executableName}>\"
+            COMMAND_ERROR_IS_FATAL ANY)")
+        if(MSVC)
+            set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION .)
+            set(CMAKE_INSTALL_UCRT_LIBRARIES OFF) # part of Windows 10 and 11
+            set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+            include(InstallRequiredSystemLibraries)
+            # vcruntime140_1.dll exists only for x64, CMake also adds the
+            # x64 file to an ARM64 build
+            if(NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+                list(FILTER CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS EXCLUDE REGEX "vcruntime[0-9]+_1\\.dll$")
+            endif()
+            INSTALL (PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION .)
+        endif()
     elseif(NOT ANDROID AND NOT WIN32)
         INSTALL (TARGETS ${executableName} RUNTIME DESTINATION ${GUI_INSTALL_DIR})
         INSTALL (FILES src/welle-gui/doc/man/welle-io.1 DESTINATION ${CMAKE_INSTALL_MANDIR}/man1/)

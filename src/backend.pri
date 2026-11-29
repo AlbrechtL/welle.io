@@ -26,27 +26,9 @@ unix:!macx:!android: {
 }
 
 win32: {
-    contains(QT_ARCH, i386) { # DEPRECATED
-        error("Win32 is not supported anymore")
-    }
-    else {
-        LIBS    += -L..\..\..\..\..\welle.io-win-libs\x64
-        CONFIG  += libfaad_builtin
-    }
-    INCLUDEPATH += ..\..\..\welle.io-win-libs\include
-    LIBS    += -lfftw3f-3
-    LIBS    += -lole32
-    LIBS    += -lwinpthread
-    LIBS    += -lwinmm
-    LIBS    += -lstdc++
-    LIBS    += -lws2_32
-    LIBS    += -lmp3lame
-    LIBS    += -lmpg123-0
-    LIBS    += -lusb-1.0
-    LIBS    += -lws2_32
-    CONFIG  += airspy
-    CONFIG  += rtl_sdr
-    #CONFIG  += soapysdr
+    # The Windows build uses CMake, Visual Studio and vcpkg, see
+    # docs/development/building.md
+    error("qmake is not supported on Windows, build welle.io with CMake (docs/development/building.md)")
 }
 
 macx {
