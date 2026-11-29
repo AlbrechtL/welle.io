@@ -1,22 +1,127 @@
 name: Linux build
 
+# Jobs:
+#   test      builds welle.io with the tests and runs all of them (x86_64 and
+#             arm64), the GUI tests also with the software renderer
+#   qtbuild   builds the Flatpak bundles and runs their smoke test
+#   install   builds, installs and runs welle.io on Debian 13 (Qt 6.8)
+#   publish   uploads the Flatpak bundles (only pushes, after test and qtbuild)
+
 on:
   push:
     branches:
       - master
       - next
       - 'next*'
+  pull_request:
+  workflow_dispatch:
+
+# A new push to a pull request cancels its previous run. Every other run
+# gets a group of its own (run_id): pushes to the branches publish nightly
+# builds and must neither be cancelled nor wait for each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
+  test:
+    name: Tests (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            qt_host: linux
+            qt_arch: linux_gcc_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            qt_host: linux_arm64
+            qt_arch: linux_gcc_arm64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.0'
+          host: ${{ matrix.qt_host }}
+          arch: ${{ matrix.qt_arch }}
+          modules: 'qtcharts qtmultimedia qtshadertools'
+          cache: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install ninja-build xxd zstd \
+            libfftw3-dev libfaad-dev libmpg123-dev libmp3lame-dev libasound2-dev \
+            librtlsdr-dev libairspy-dev \
+            libgl1-mesa-dev libegl1 libxkbcommon0
+
+      # The recordings are in a private repository because they contain
+      # copyrighted content. Without the token (e.g. pull requests from
+      # forks) the tests that need them are skipped.
+      - name: Test data
+        uses: ./.github/actions/test-data
+        with:
+          token: ${{ secrets.WELLE_TEST_DATA_TOKEN }}
+          repository: ${{ vars.WELLE_TEST_DATA_REPO }}
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+          -DBUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        env:
+          # Screenshots of the UI tests, for reviewing the user interface
+          WELLE_TEST_SCREENSHOT_DIR: ${{ github.workspace }}/build/ui-screenshots
+        run: ctest --test-dir build --output-on-failure --output-junit junit-ctest.xml --parallel 2
+
+      # The GUI tests above render with OpenGL (Mesa). They also have to
+      # pass with Qt Quick's software renderer (no shader effects).
+      - name: Test GUI with the software renderer
+        if: ${{ !cancelled() }}
+        env:
+          QT_QUICK_BACKEND: software
+          WELLE_TEST_SCREENSHOT_DIR: ${{ github.workspace }}/build/ui-screenshots-software
+        run: ctest --test-dir build -L gui --output-on-failure --output-junit junit-ctest-gui-software.xml --parallel 2
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-linux-${{ matrix.arch }}
+          path: build/junit-ctest*.xml
+          if-no-files-found: ignore
+
+      - name: Upload UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-screenshots-linux-${{ matrix.arch }}
+          path: |
+            build/ui-screenshots
+            build/ui-screenshots-software
+          if-no-files-found: ignore
+
   qtbuild:
     name: Build with Qt
     runs-on: ${{ matrix.os }}
     strategy:
+        fail-fast: false
         matrix:
             os: [ubuntu-24.04, ubuntu-24.04-arm]
-    env:
-      # Secrets can't be used in if: conditions directly
-      HAS_TEST_DATA_TOKEN: ${{ secrets.WELLE_TEST_DATA_TOKEN != '' }}
 
     steps:
       - name: Checkout
@@ -90,33 +195,24 @@ jobs:
       # after the build, otherwise it would end up in the Flatpak. The build
       # doesn't install the app (no flatpak-builder --install): flatpak
       # refuses to install a bundle of the version that is already installed.
-      - name: Checkout test data
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
-        uses: actions/checkout@v7
+      - name: Test data
+        id: test-data
+        uses: ./.github/actions/test-data
         with:
-          repository: ${{ vars.WELLE_TEST_DATA_REPO || 'AlbrechtL/welle.io-test-data' }}
           token: ${{ secrets.WELLE_TEST_DATA_TOKEN }}
-          path: test-data
-          sparse-checkout: |
-            manifest.json
-            scripts/
-            clips/odr_dabmod.s8.iq.zst
-          sparse-checkout-cone-mode: false
+          repository: ${{ vars.WELLE_TEST_DATA_REPO }}
+          clips: smoke
 
       - name: Smoke test (installed Flatpak)
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
+        if: steps.test-data.outputs.available == 'true'
         run: |
-            sudo apt-get -y install xvfb zstd
+            sudo apt-get -y install xvfb
             flatpak install --user -y --bundle publish/*.flatpak
             xvfb-run -a python3 src/tests/smoke/smoke_test.py --test-data test-data \
                 --flatpak io.welle.welle-gui --work-dir smoke-test
 
-      - name: No smoke test
-        if: env.HAS_TEST_DATA_TOKEN != 'true'
-        run: echo "::warning::WELLE_TEST_DATA_TOKEN is not available, the smoke test of the Flatpak is skipped"
-
       - name: Archive smoke test logs
-        if: always() && env.HAS_TEST_DATA_TOKEN == 'true'
+        if: always() && steps.test-data.outputs.available == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: smoke-test-flatpak-${{ env.ARCH_SUFFIX }}
@@ -136,22 +232,11 @@ jobs:
           path: publish/*
           if-no-files-found: error
 
-      - name: Upload to nightly server
-        uses: dennisameling/ftp-upload-action@v2
-        with:
-          server: a2f24.netcup.net # welle-io-nightlies.albrechtloh.de is redirected to here
-          secure: true
-          username: ${{ secrets.SFTP_USER }}
-          password: ${{ secrets.SFTP_PASSWORD }}
-          local_dir: publish/
-
   install:
     name: Build, install and run on Debian
     runs-on: ubuntu-24.04
     # Debian 13 has Qt 6.8, the oldest Qt that welle.io supports
     container: debian:trixie
-    env:
-      HAS_TEST_DATA_TOKEN: ${{ secrets.WELLE_TEST_DATA_TOKEN != '' }}
 
     steps:
       - name: Install dependencies
@@ -193,33 +278,48 @@ jobs:
             man -w welle-io welle-cli
             welle-cli -h 2>&1 | grep -q "Usage: welle-cli"
 
-      - name: Checkout test data
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
-        uses: actions/checkout@v7
+      - name: Test data
+        id: test-data
+        uses: ./.github/actions/test-data
         with:
-          repository: ${{ vars.WELLE_TEST_DATA_REPO || 'AlbrechtL/welle.io-test-data' }}
           token: ${{ secrets.WELLE_TEST_DATA_TOKEN }}
-          path: test-data
-          sparse-checkout: |
-            manifest.json
-            scripts/
-            clips/odr_dabmod.s8.iq.zst
-          sparse-checkout-cone-mode: false
+          repository: ${{ vars.WELLE_TEST_DATA_REPO }}
+          clips: smoke
 
       - name: Smoke test (installed welle-io and welle-cli)
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
+        if: steps.test-data.outputs.available == 'true'
         run: >-
           xvfb-run -a python3 src/tests/smoke/smoke_test.py --test-data test-data
           --welle-io welle-io --welle-cli welle-cli --work-dir smoke-test
 
-      - name: No smoke test
-        if: env.HAS_TEST_DATA_TOKEN != 'true'
-        run: echo "::warning::WELLE_TEST_DATA_TOKEN is not available, the smoke test is skipped"
-
       - name: Archive smoke test logs
-        if: always() && env.HAS_TEST_DATA_TOKEN == 'true'
+        if: always() && steps.test-data.outputs.available == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: smoke-test-debian
           path: smoke-test/
           if-no-files-found: ignore
+
+  # Uploads the Flatpak bundles only if the tests and the smoke tests passed
+  publish:
+    name: Publish
+    needs: [test, qtbuild]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download Flatpak bundles
+        uses: actions/download-artifact@v8
+        with:
+          pattern: welle.io Flatpak *
+          path: publish
+          merge-multiple: true
+
+      - name: Upload to nightly server
+        uses: dennisameling/ftp-upload-action@v2
+        with:
+          server: a2f24.netcup.net # welle-io-nightlies.albrechtloh.de is redirected to here
+          secure: true
+          username: ${{ secrets.SFTP_USER }}
+          password: ${{ secrets.SFTP_PASSWORD }}
+          local_dir: publish/

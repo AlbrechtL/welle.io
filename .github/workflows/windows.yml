@@ -3,10 +3,12 @@ name: Windows build
 # Windows installers for x64 and ARM64: CMake, Visual Studio 2022, Qt for MSVC
 # and the libraries of vcpkg built from source (vcpkg.json,
 # docs/development/building.md). Jobs:
-#   build         builds and tests welle.io, creates the installer
+#   build         builds welle.io with the tests, runs all of them, creates
+#                 the installer
 #   package-test  installs the installer on a fresh runner like a user and
 #                 plays a recording with it (src/tests/README.md)
-#   publish       signs and uploads the installers (only master and next)
+#   publish       signs and uploads the installers (only pushes to master and
+#                 next)
 
 on:
   push:
@@ -14,10 +16,17 @@ on:
       - master
       - next
       - 'next*'
+  pull_request:
+  workflow_dispatch:
+
+# A new push to a pull request cancels its previous run. Every other run
+# gets a group of its own (run_id): pushes to the branches publish nightly
+# builds and must neither be cancelled nor wait for each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 env:
-  # Secrets can't be used in if: conditions directly
-  HAS_TEST_DATA_TOKEN: ${{ secrets.WELLE_TEST_DATA_TOKEN != '' }}
   QT_VERSION: '6.12.0'
   # WinUSB driver installer for rtl-sdr and Airspy, part of the installer
   ZADIG_URL: 'https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe'
@@ -112,25 +121,11 @@ jobs:
           key: vcpkg-${{ matrix.arch }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-ports/**') }}
           restore-keys: vcpkg-${{ matrix.arch }}-
 
-      - name: Checkout test data
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
-        uses: actions/checkout@v7
+      - name: Test data
+        uses: ./.github/actions/test-data
         with:
-          repository: ${{ vars.WELLE_TEST_DATA_REPO || 'AlbrechtL/welle.io-test-data' }}
           token: ${{ secrets.WELLE_TEST_DATA_TOKEN }}
-          path: test-data
-
-      - name: Unpack test data
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
-        run: |
-            if (!(Get-Command zstd -ErrorAction SilentlyContinue)) { choco install -y --no-progress zstandard }
-            python test-data\scripts\prepare_test_data.py --unpack
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-            "WELLE_TEST_DATA_DIR=$PWD\test-data" >> $Env:GITHUB_ENV
-
-      - name: No test data
-        if: env.HAS_TEST_DATA_TOKEN != 'true'
-        run: echo "::warning::WELLE_TEST_DATA_TOKEN is not available, the tests with recordings and the smoke test are skipped"
+          repository: ${{ vars.WELLE_TEST_DATA_REPO }}
 
       - name: Configure
         id: configure
@@ -153,13 +148,14 @@ jobs:
       - name: Build
         run: cmake --build --preset windows-${{ matrix.arch }} -- -k 0 # all errors at once
 
-      # The unit tests and the recordings of the test data, decoded by this
-      # build (also the ARM64 code paths). backend.coherent.lu_7d_2026 fails
-      # on all systems at the moment, see the Linux tests.
+      # All tests with the recordings of the test data, decoded by this
+      # build (also the ARM64 code paths)
       - name: Test
+        env:
+          # Screenshots of the UI tests, for reviewing the user interface
+          WELLE_TEST_SCREENSHOT_DIR: ${{ github.workspace }}\build\windows-${{ matrix.arch }}\ui-screenshots
         run: >-
-            ctest --test-dir build\windows-${{ matrix.arch }} -L "unit|backend"
-            -E "^backend\.coherent\.lu_7d_2026$"
+            ctest --test-dir build\windows-${{ matrix.arch }}
             --output-on-failure --parallel 4 --output-junit junit-ctest.xml
 
       - name: Archive test results
@@ -168,6 +164,14 @@ jobs:
         with:
           name: test-results-windows-${{ matrix.arch }}
           path: build/windows-${{ matrix.arch }}/junit-ctest.xml
+          if-no-files-found: ignore
+
+      - name: Archive UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-screenshots-windows-${{ matrix.arch }}
+          path: build/windows-${{ matrix.arch }}/ui-screenshots
           if-no-files-found: ignore
 
       - name: Create installer
@@ -227,6 +231,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           sparse-checkout: |
+            .github/actions
             scripts
             src/tests/smoke
 
@@ -241,18 +246,13 @@ jobs:
           name: welle.io Windows installer ${{ matrix.arch }}
           path: setup
 
-      - name: Checkout test data
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
-        uses: actions/checkout@v7
+      - name: Test data
+        id: test-data
+        uses: ./.github/actions/test-data
         with:
-          repository: ${{ vars.WELLE_TEST_DATA_REPO || 'AlbrechtL/welle.io-test-data' }}
           token: ${{ secrets.WELLE_TEST_DATA_TOKEN }}
-          path: test-data
-          sparse-checkout: |
-            manifest.json
-            scripts/
-            clips/odr_dabmod.s8.iq.zst
-          sparse-checkout-cone-mode: false
+          repository: ${{ vars.WELLE_TEST_DATA_REPO }}
+          clips: smoke
 
       - name: Install for the current user
         run: |
@@ -274,9 +274,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Smoke test (installed for the current user)
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
+        if: steps.test-data.outputs.available == 'true'
         run: |
-            if (!(Get-Command zstd -ErrorAction SilentlyContinue)) { choco install -y --no-progress zstandard }
             python src\tests\smoke\smoke_test.py --test-data test-data --welle-io "$Env:WELLE_IO_DIR\welle-io.exe" --work-dir smoke-test\current-user
             if ($LASTEXITCODE -ne 0) { exit 1 }
 
@@ -326,7 +325,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Smoke test (updated installation)
-        if: matrix.arch == 'x64' && env.HAS_TEST_DATA_TOKEN == 'true'
+        if: matrix.arch == 'x64' && steps.test-data.outputs.available == 'true'
         run: |
             python src\tests\smoke\smoke_test.py --test-data test-data --welle-io "$Env:WELLE_IO_DIR\welle-io.exe" --work-dir smoke-test\update
             if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -344,7 +343,9 @@ jobs:
   publish:
     name: Publish (${{ matrix.arch }})
     needs: package-test
-    if: github.ref == 'refs/heads/next' || github.ref == 'refs/heads/master'
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/next' || github.ref == 'refs/heads/master')
     runs-on: windows-latest
     strategy:
       fail-fast: false
