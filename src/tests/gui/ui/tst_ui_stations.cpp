@@ -82,7 +82,7 @@ void UiStationsTests::initTestCase()
 
 void UiStationsTests::showsEmptyState()
 {
-    QVERIFY(app.isVisible("stationListEmpty"));
+    QTRY_VERIFY(app.isVisible("stationListEmpty"));
     QVERIFY(app.isVisible("scanButton"));
     QVERIFY(!app.isVisible("stationListView"));
 
@@ -186,7 +186,7 @@ void UiStationsTests::addsAndRemovesFavorites()
         star = qobject_cast<QQuickItem*>(child);
     QVERIFY(app.click(star));
     QTRY_COMPARE(shownStations().size(), 0);
-    QVERIFY(app.isVisible("stationListEmpty"));
+    QTRY_VERIFY(app.isVisible("stationListEmpty"));
 
     // Again a favorite, for the restart test
     QVERIFY(showList("all"));
@@ -221,7 +221,7 @@ void UiStationsTests::clearsList()
 {
     QVERIFY(menuEntry("clearListItem"));
     QTRY_COMPARE(shownStations().size(), 0);
-    QVERIFY(app.isVisible("stationListEmpty"));
+    QTRY_VERIFY(app.isVisible("stationListEmpty"));
 
     qInfo() << "\"Clear station list\" empties the list";
 }
