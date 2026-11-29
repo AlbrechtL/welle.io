@@ -71,7 +71,7 @@ modules:
     sources:
       - type: git
         url: 'https://github.com/pothosware/SoapySDR.git'
-        tag: soapy-sdr-0.8.1
+        tag: soapy-sdr-0.9.0
 
   - name: SoapyHackRF
     buildsystem: cmake-ninja
@@ -81,7 +81,7 @@ modules:
     sources:
       - type: git
         url: 'https://github.com/pothosware/SoapyHackRF.git'
-        commit: 143ff5e7e0f786e341df8846c04e8273c5183c26
+        commit: 0b8d3f691ed53eae8e9837804a5dcecd313bd15a
 
   - name: SoapyRemote
     buildsystem: cmake-ninja
@@ -91,7 +91,7 @@ modules:
     sources:
       - type: git
         url: 'https://github.com/pothosware/SoapyRemote.git'
-        commit: 40c3ef9053b63885b7444ce7e9ef00d2c7964c9d
+        commit: bd10a2e4a916bf66f0faa36dca7f043d4268138c
 
   - name: mirisdr
     buildsystem: cmake-ninja
