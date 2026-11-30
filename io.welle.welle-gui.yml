@@ -17,10 +17,14 @@ modules:
   - shared-modules/linux-audio/fftw3f.json
 
   # libfaad 2.12 is a compatibility layer over libfaad3 and libfaar from FAAC
-  # 3; only the decoder libraries are needed
+  # 3; only the decoder libraries are needed.
+  # Every module sets its libdir to lib: the flatpak-builder of Ubuntu 24.04
+  # (CI) doesn't, and then meson and CMake install into /app/lib64 on x86_64,
+  # where neither the linker nor the loader nor SoapySDR look.
   - name: faac
     buildsystem: meson
     config-opts:
+      - '--libdir=lib'
       - '-Dencoder=false'
       - '-Dfrontend=false'
       - '-Dmuxer=false'
@@ -67,6 +71,7 @@ modules:
     buildsystem: cmake-ninja
     subdir: host
     config-opts:
+      - '-DCMAKE_INSTALL_LIBDIR=lib'
       - '-DINSTALL_UDEV_RULE=OFF'
       - '-Wno-dev'
     sources:
@@ -110,6 +115,7 @@ modules:
   - name: mirisdr
     buildsystem: cmake-ninja
     config-opts:
+      - '-DCMAKE_INSTALL_LIBDIR=lib'
       - '-DENABLE_SOAPY=ON'
       - '-DSOAPY_PROBE_SERIAL=ON'
       # This resets the receiver on close/disconnect, making it coexist with the API

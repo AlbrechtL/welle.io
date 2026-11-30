@@ -55,13 +55,14 @@ jobs:
           modules: 'qtcharts qtmultimedia qtshadertools'
           cache: true
 
+      # libva: libQt6Multimedia of Qt 6.12 links libva and libva-drm
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get -y install ninja-build xxd zstd \
             libfftw3-dev libfaad-dev libmpg123-dev libmp3lame-dev libasound2-dev \
             librtlsdr-dev libairspy-dev \
-            libgl1-mesa-dev libegl1 libxkbcommon0
+            libgl1-mesa-dev libegl1 libxkbcommon0 libva2 libva-drm2
 
       # The recordings are in a private repository because they contain
       # copyrighted content. Without the token (e.g. pull requests from
