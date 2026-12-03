@@ -22,6 +22,10 @@
 #include    <stdlib.h>
 #include    "viterbi.h"
 #include    <cstring>
+#if (defined(__ARM_NEON) && defined(__aarch64__))
+#  include <arm_neon.h>
+#  define WELLE_HAVE_NEON 1
+#endif
 
 #ifdef  __MINGW32__
 #  include <intrin.h>
@@ -236,7 +240,11 @@ void Viterbi::deconvolve(softbit_t *input, uint8_t *output)
         symbols[i] = temp;
     }
 
+#if defined(WELLE_HAVE_NEON)
+    update_viterbi_blk_NEON (&vp, symbols, frameBits + (K - 1));
+#else
     update_viterbi_blk_GENERIC (&vp, symbols, frameBits + (K - 1));
+#endif
 
     chainback_viterbi (&vp, data, frameBits, 0);
 
@@ -307,6 +315,79 @@ void Viterbi::update_viterbi_blk_GENERIC(
         vp->new_metrics = (metric_t *)tmp;
     }
 }
+
+#if defined(WELLE_HAVE_NEON)
+/* NEON version of update_viterbi_blk_GENERIC. Bit exact with it: the same
+ * 32 butterflies per step are computed eight at a time on 16 bit lanes.
+ * The decision bits of eight butterflies are gathered without a movemask by
+ * zipping the two decision vectors (bit order 2i, 2i+1), narrowing them to
+ * bytes, weighting each byte by its bit position and summing horizontally.
+ */
+void Viterbi::update_viterbi_blk_NEON(
+        struct v *vp,
+        COMPUTETYPE *syms,
+        int16_t nbits)
+{
+    static const uint8_t weights[16] =
+        {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    const uint8x16_t bitWeights = vld1q_u8(weights);
+    const uint16x8_t maxMetric = vdupq_n_u16(RATE * 255);
+    uint16x8_t branch[RATE][NUMSTATES / 16];
+    for (int j = 0; j < RATE; j++)
+        for (int c = 0; c < NUMSTATES / 16; c++)
+            branch[j][c] = vld1q_u16(&Branchtab[j * NUMSTATES / 2 + 8 * c]);
+
+    decision_t *d = (decision_t *)vp->decisions;
+    for (int32_t s = 0; s < nbits; s++) {
+        const uint16x8_t sym0 = vdupq_n_u16(syms[s * RATE + 0]);
+        const uint16x8_t sym1 = vdupq_n_u16(syms[s * RATE + 1]);
+        const uint16x8_t sym2 = vdupq_n_u16(syms[s * RATE + 2]);
+        const uint16x8_t sym3 = vdupq_n_u16(syms[s * RATE + 3]);
+        const COMPUTETYPE *oldm = vp->old_metrics->t;
+        COMPUTETYPE *newm = vp->new_metrics->t;
+        DECISIONTYPE words[NUMSTATES / 32] = {0, 0};
+
+        for (int c = 0; c < NUMSTATES / 16; c++) {
+            uint16x8_t metric = vaddq_u16(
+                    vaddq_u16(veorq_u16(branch[0][c], sym0), veorq_u16(branch[1][c], sym1)),
+                    vaddq_u16(veorq_u16(branch[2][c], sym2), veorq_u16(branch[3][c], sym3)));
+            const uint16x8_t inverse = vsubq_u16(maxMetric, metric);
+            const uint16x8_t lo = vld1q_u16(oldm + 8 * c);
+            const uint16x8_t hi = vld1q_u16(oldm + NUMSTATES / 2 + 8 * c);
+            const uint16x8_t m0 = vaddq_u16(lo, metric);
+            const uint16x8_t m1 = vaddq_u16(hi, inverse);
+            const uint16x8_t m2 = vaddq_u16(lo, inverse);
+            const uint16x8_t m3 = vaddq_u16(hi, metric);
+
+            const uint16x8x2_t next = vzipq_u16(vminq_u16(m0, m1), vminq_u16(m2, m3));
+            vst1q_u16(newm + 16 * c, next.val[0]);
+            vst1q_u16(newm + 16 * c + 8, next.val[1]);
+
+            const uint16x8x2_t chosen = vzipq_u16(vcgtq_u16(m0, m1), vcgtq_u16(m2, m3));
+            const uint8x16_t bytes = vandq_u8(
+                    vcombine_u8(vmovn_u16(chosen.val[0]), vmovn_u16(chosen.val[1])),
+                    bitWeights);
+            const uint32_t half = vaddv_u8(vget_low_u8(bytes)) |
+                                  (uint32_t)vaddv_u8(vget_high_u8(bytes)) << 8;
+            words[c >> 1] |= half << (16 * (c & 1));
+        }
+        d[s].w[0] = words[0];
+        d[s].w[1] = words[1];
+
+        if (newm[0] > RENORMALIZE_THRESHOLD) {
+            uint16x8_t low = vld1q_u16(newm);
+            for (int c = 1; c < NUMSTATES / 8; c++)
+                low = vminq_u16(low, vld1q_u16(newm + 8 * c));
+            const uint16x8_t floor = vdupq_n_u16(vminvq_u16(low));
+            for (int c = 0; c < NUMSTATES / 8; c++)
+                vst1q_u16(newm + 8 * c, vsubq_u16(vld1q_u16(newm + 8 * c), floor));
+        }
+        metric_t *tmp = vp->old_metrics;
+        vp->old_metrics = vp->new_metrics;
+        vp->new_metrics = tmp;
+    }
+}
+#endif
 
 //
 /* Viterbi chainback */
