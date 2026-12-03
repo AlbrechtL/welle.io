@@ -28,6 +28,10 @@
  */
 
 #include <cstddef>
+#if (defined(__ARM_NEON) && defined(__aarch64__))
+#  include <arm_neon.h>
+#  define WELLE_HAVE_NEON 1
+#endif
 #include "ofdm-decoder.h"
 #include "various/profiling.h"
 #include <iostream>
@@ -195,7 +199,55 @@ void OfdmDecoder::decodeDataSymbol(int32_t sym_ix)
      * Note that from here on, we are only interested in the
      * K useful carriers of the FFT output
      */
-    for (int16_t i = 0; i < params.K; i ++) {
+    int16_t i = 0;
+#if defined(WELLE_HAVE_NEON)
+    const int16_t *perm = interleaver.table();
+    const DSPCOMPLEX *fftOut = fft_buffer;
+    DSPCOMPLEX *refs = phaseReference.data();
+    softbit_t *soft = ibits.data();
+    const int16_t K = params.K;
+    const int16_t T_u = params.T_u;
+    //  Four carriers at a time. The permutation gather and the differential
+    //  product stay scalar; the per-carrier division (slow on a Cortex-A53) is
+    //  replaced by a reciprocal estimate refined with two Newton steps, and
+    //  the scaling and float -> int8 conversion run on vectors.
+    for (; i + 4 <= K; i += 4) {
+        float re[4], im[4];
+        for (int k = 0; k < 4; k ++) {
+            int16_t index = perm[i + k];
+            if (index < 0)
+                index += T_u;
+            const float fr = fftOut[index].real();
+            const float fi = fftOut[index].imag();
+            const float pr = refs[index].real();
+            const float pi = refs[index].imag();
+            re[k] = fr * pr + fi * pi;
+            im[k] = fi * pr - fr * pi;
+            refs[index] = fftOut[index];
+        }
+        const float32x4_t vr = vld1q_f32(re);
+        const float32x4_t vi = vld1q_f32(im);
+        const float32x4_t norm = vaddq_f32(vabsq_f32(vr), vabsq_f32(vi));
+        float32x4_t inv = vrecpeq_f32(norm);
+        inv = vmulq_f32(vrecpsq_f32(norm, inv), inv);
+        inv = vmulq_f32(vrecpsq_f32(norm, inv), inv);
+        const float32x4_t scale = vmulq_n_f32(inv, -127.0f);
+        const int32x4_t qr = vcvtq_s32_f32(vmulq_f32(vr, scale));
+        const int32x4_t qi = vcvtq_s32_f32(vmulq_f32(vi, scale));
+        const int16x4_t sr = vqmovn_s32(qr);
+        const int16x4_t si = vqmovn_s32(qi);
+        const int8x8_t packed = vqmovn_s16(vcombine_s16(sr, si));
+        int8_t out[8];
+        vst1_s8(out, packed);
+        for (int k = 0; k < 4; k ++) {
+            soft[i + k]            = out[k];
+            soft[K + i + k] = out[4 + k];
+            if ((i + k) % constellationDecimation == 0)
+                constellationPoints.push_back(DSPCOMPLEX(re[k], im[k]));
+        }
+    }
+#endif
+    for (; i < params.K; i ++) {
         int16_t index = interleaver.mapIn(i);
         if (index < 0)
             index += params.T_u;
