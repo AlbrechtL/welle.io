@@ -30,7 +30,15 @@
  *
  */
 
+#include <cmath>
 #include <cstddef>
+#if (defined(__ARM_NEON) && defined(__aarch64__))
+#  include <arm_neon.h>
+#  define WELLE_HAVE_NEON 1
+#elif defined(__SSE2__) || (defined(_MSC_VER) && defined(_M_X64))
+#  include <emmintrin.h>
+#  define WELLE_HAVE_SSE2 1
+#endif
 #include "ofdm-processor.h"
 #include "various/profiling.h"
 #include <iostream>
@@ -68,7 +76,6 @@ OFDMProcessor::OFDMProcessor(
     T_u(params.T_u),
     T_s(params.T_s),
     T_F(params.T_F),
-    oscillatorTable(INPUT_RATE),
     phaseRef(params, rro.fftPlacementMethod),
     ofdmDecoder(params, ri, fic, msc),
     fft_handler(params.T_u),
@@ -88,10 +95,6 @@ OFDMProcessor::OFDMProcessor(
      * map the result on (soft) bits and hand over control for handling
      * the decoded symbols
      */
-
-    for (int i = 0; i < INPUT_RATE; i ++)
-        oscillatorTable[i] = DSPCOMPLEX(cos(2.0 * M_PI * i / INPUT_RATE),
-                sin(2.0 * M_PI * i / INPUT_RATE));
 
     //  and for the correlation
     refArg.resize(CORRELATION_LENGTH);
@@ -125,7 +128,8 @@ void OFDMProcessor::restart()
     fineCorrector      = 0;
     syncBufferIndex    = 0;
     sLevel             = 0;
-    localPhase         = 0;
+    oscRe              = 1.0f;
+    oscIm              = 0.0f;
     input.restart();
     running            = true;
     threadHandle       = std::thread(&OFDMProcessor::run, this);
@@ -133,6 +137,110 @@ void OFDMProcessor::restart()
 
 class InputFailure { };
 class NotRunningAnymore { };
+
+#if defined(WELLE_HAVE_SSE2)
+//  Multiply two interleaved complex samples by two phasors:
+//  value = [re0, im0, re1, im1], phasor = [pr0, pi0, pr1, pi1].
+static inline __m128 cmul2(__m128 value, __m128 phasor)
+{
+    const __m128 pr = _mm_shuffle_ps(phasor, phasor, _MM_SHUFFLE(2, 2, 0, 0));
+    const __m128 pi = _mm_shuffle_ps(phasor, phasor, _MM_SHUFFLE(3, 3, 1, 1));
+    const __m128 swapped = _mm_shuffle_ps(value, value, _MM_SHUFFLE(2, 3, 0, 1));
+    const __m128 cross = _mm_mul_ps(swapped, pi);
+    const __m128 sign = _mm_castsi128_ps(_mm_set_epi32(
+            static_cast<int>(0x80000000u), 0,
+            static_cast<int>(0x80000000u), 0));
+    return _mm_add_ps(_mm_mul_ps(value, pr), _mm_xor_ps(cross, sign));
+}
+#endif
+
+void OFDMProcessor::setShift(int32_t phase)
+{
+    if (phase == stepPhase)
+        return;
+    const double angle = -2.0 * M_PI * phase / INPUT_RATE;
+    stepRe = static_cast<float>(cos(angle));
+    stepIm = static_cast<float>(sin(angle));
+    stepPhase = phase;
+}
+
+//  Multiply count interleaved I/Q floats by the running phasor, advancing it
+//  by one step per sample, then pull its magnitude back to 1.
+void OFDMProcessor::rotate(float *iq, int32_t count)
+{
+    //  (re, im) is the phasor applied to the previous sample.
+    float re = oscRe, im = oscIm;
+    const float sr = stepRe, si = stepIm;
+    int32_t i = 0;
+#if defined(WELLE_HAVE_NEON) || defined(WELLE_HAVE_SSE2)
+    if (count >= 4) {
+        //  The one-sample recurrence is a serial dependency chain, which
+        //  leaves an in-order core mostly idle. Run four phasors in parallel
+        //  (samples n+1 .. n+4 ahead of the last one) and advance them by
+        //  step^4 per group of four samples.
+        float lr[4], li[4];
+        float pr = re, pi = im;
+        for (int k = 0; k < 4; k ++) {
+            const float nr = pr * sr - pi * si;
+            pi = pr * si + pi * sr;
+            pr = nr;
+            lr[k] = pr;
+            li[k] = pi;
+        }
+        const float s2r = sr * sr - si * si, s2i = 2.0f * sr * si;
+#if defined(WELLE_HAVE_NEON)
+        const float32x4_t s4r = vdupq_n_f32(s2r * s2r - s2i * s2i);
+        const float32x4_t s4i = vdupq_n_f32(2.0f * s2r * s2i);
+        float32x4_t vr = vld1q_f32(lr), vi = vld1q_f32(li);
+        for (; i + 4 <= count; i += 4) {
+            const float32x4x2_t x = vld2q_f32(iq + 2 * i);
+            float32x4x2_t y;
+            y.val[0] = vmlsq_f32(vmulq_f32(x.val[0], vr), x.val[1], vi);
+            y.val[1] = vmlaq_f32(vmulq_f32(x.val[0], vi), x.val[1], vr);
+            vst2q_f32(iq + 2 * i, y);
+            const float32x4_t nr = vmlsq_f32(vmulq_f32(vr, s4r), vi, s4i);
+            vi = vmlaq_f32(vmulq_f32(vr, s4i), vi, s4r);
+            vr = nr;
+        }
+        //  Lane 0 now holds the phasor of the next sample; step back one.
+        const float a = vgetq_lane_f32(vr, 0), b = vgetq_lane_f32(vi, 0);
+        re = a * sr + b * si;
+        im = b * sr - a * si;
+#else
+        const float s4r = s2r * s2r - s2i * s2i;
+        const float s4i = 2.0f * s2r * s2i;
+        const __m128 step4 = _mm_set_ps(s4i, s4r, s4i, s4r);
+        __m128 p0 = _mm_set_ps(li[1], lr[1], li[0], lr[0]);
+        __m128 p1 = _mm_set_ps(li[3], lr[3], li[2], lr[2]);
+        for (; i + 4 <= count; i += 4) {
+            const __m128 x0 = _mm_loadu_ps(iq + 2 * i);
+            const __m128 x1 = _mm_loadu_ps(iq + 2 * i + 4);
+            _mm_storeu_ps(iq + 2 * i, cmul2(x0, p0));
+            _mm_storeu_ps(iq + 2 * i + 4, cmul2(x1, p1));
+            p0 = cmul2(p0, step4);
+            p1 = cmul2(p1, step4);
+        }
+        //  Lane 0 now holds the phasor of the next sample; step back one.
+        const float a = _mm_cvtss_f32(p0);
+        const float b = _mm_cvtss_f32(
+                _mm_shuffle_ps(p0, p0, _MM_SHUFFLE(1, 1, 1, 1)));
+        re = a * sr + b * si;
+        im = b * sr - a * si;
+#endif
+    }
+#endif
+    for (; i < count; i ++) {
+        const float nr = re * sr - im * si;
+        im = re * si + im * sr;
+        re = nr;
+        const float x = iq[2 * i], y = iq[2 * i + 1];
+        iq[2 * i]     = x * re - y * im;
+        iq[2 * i + 1] = x * im + y * re;
+    }
+    const float gain = 1.5f - 0.5f * (re * re + im * im);
+    oscRe = re * gain;
+    oscIm = im * gain;
+}
 
 /**
  * \brief getSample
@@ -169,9 +277,8 @@ DSPCOMPLEX OFDMProcessor::getSample(int32_t phase)
     //
     //  OK, we have a sample!!
     //  first: adjust frequency. We need Hz accuracy
-    localPhase  -= phase;
-    localPhase  = (localPhase + INPUT_RATE) % INPUT_RATE;
-    temp        *= oscillatorTable[localPhase];
+    setShift(phase);
+    rotate(reinterpret_cast<float *>(&temp), 1);
     sLevel      = 0.00001 * l1_norm(temp) + (1 - 0.00001) * sLevel;
 #define N   5
     sampleCnt   ++;
@@ -185,8 +292,6 @@ DSPCOMPLEX OFDMProcessor::getSample(int32_t phase)
 
 void OFDMProcessor::getSamples(DSPCOMPLEX *v, int16_t n, int32_t phase)
 {
-    int32_t     i;
-
     if (!running)
         throw NotRunningAnymore();
     if (n > bufferContent) {
@@ -208,11 +313,37 @@ void OFDMProcessor::getSamples(DSPCOMPLEX *v, int16_t n, int32_t phase)
 
     //  OK, we have samples!!
     //  first: adjust frequency. We need Hz accuracy
-    for (i = 0; i < n; i ++) {
-        localPhase  -= phase;
-        localPhase   = (localPhase + INPUT_RATE) % INPUT_RATE;
-        v[i]    *= oscillatorTable[localPhase];
-        sLevel   = 0.00001 * l1_norm(v[i]) + (1 - 0.00001) * sLevel;
+    setShift(phase);
+    rotate(reinterpret_cast<float *>(v), n);
+    //  sLevel is a very slow (1e-5 per sample) running average of |I|+|Q|.
+    //  Over one block of at most a few thousand samples the decay weights are
+    //  all within ~3 % of 1, so fold the block in at once; this is a plain
+    //  vectorisable sum instead of a per-sample dependent update.
+    {
+        const float *f = reinterpret_cast<const float *>(v);
+        const int32_t total = 2 * n;
+        int32_t k = 0;
+        float sum = 0.0f;
+#if defined(WELLE_HAVE_NEON)
+        float32x4_t acc = vdupq_n_f32(0.0f);
+        for (; k + 4 <= total; k += 4)
+            acc = vaddq_f32(acc, vabsq_f32(vld1q_f32(f + k)));
+        sum = vaddvq_f32(acc);
+#elif defined(WELLE_HAVE_SSE2)
+        const __m128 absMask = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
+        __m128 acc = _mm_setzero_ps();
+        for (; k + 4 <= total; k += 4)
+            acc = _mm_add_ps(acc,
+                    _mm_and_ps(_mm_loadu_ps(f + k), absMask));
+        __m128 tmp = _mm_add_ps(acc,
+                _mm_shuffle_ps(acc, acc, _MM_SHUFFLE(1, 0, 3, 2)));
+        tmp = _mm_add_ps(tmp,
+                _mm_shuffle_ps(tmp, tmp, _MM_SHUFFLE(2, 3, 0, 1)));
+        sum = _mm_cvtss_f32(tmp);
+#endif
+        for (; k < total; k ++)
+            sum += std::abs(f[k]);
+        sLevel = (1.0f - 0.00001f * n) * sLevel + 0.00001f * sum;
     }
 
     sampleCnt += n;
