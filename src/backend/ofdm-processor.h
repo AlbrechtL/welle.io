@@ -89,9 +89,16 @@ class OFDMProcessor
         int32_t T_F;
         int32_t coarseSyncCounter = 0;
 
-        std::vector<DSPCOMPLEX> oscillatorTable;
-
-        int32_t localPhase = 0;
+        //  Frequency shifter state. The shift used to be a lookup in a
+        //  2 048 000 entry (16 MB) table, which missed the cache on nearly
+        //  every sample on small cores. A running phasor needs no memory.
+        float oscRe = 1.0f;
+        float oscIm = 0.0f;
+        float stepRe = 1.0f;
+        float stepIm = 0.0f;
+        int32_t stepPhase = 0;
+        void setShift(int32_t phase);
+        void rotate(float *iq, int32_t count);
 
         float sLevel = 0;
         int32_t sampleCnt = 0;
