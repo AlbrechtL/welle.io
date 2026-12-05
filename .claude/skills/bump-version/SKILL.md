@@ -59,16 +59,16 @@ Not part of the version, don't change:
   (placeholders filled by Qt).
 * `welle-cli -v` prints `git describe` (`GITDESCRIBE`), not
   `_current_version`; it follows the git tag.
-* Tags, GitHub releases, the merge `next` → `master` and the Flathub
-  repository: not part of this skill.
+* Tags, GitHub releases and the Flathub repository: not part of this
+  skill.
 
 ## Step 2: before changing anything
 
 * Confirm the target version with the user if it isn't given or is unusual
   (a jump over a version, a stable version that already has a tag:
   `git tag -l 'v*'`).
-* A stable version is set on `next` before it is merged into `master`; the
-  next `X.Y-dev` follows right after the release.
+* A stable version `X.Y` is set on `master` and tagged `vX.Y`; the next
+  `X.Y-dev` follows right after the release.
 * `git diff -- <files>`: the user often has uncommitted work in the same
   files (workflows, `AGENTS.md`). Change only the version lines, don't
   reformat, revert or stage anything else.

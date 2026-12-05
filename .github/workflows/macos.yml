@@ -9,7 +9,6 @@ on:
   push:
     branches:
       - master
-      - 'next*'
   pull_request:
   workflow_dispatch:
 
@@ -152,7 +151,7 @@ jobs:
           compression-level: 0
 
       - name: Upload to nightly server
-        # The push trigger already restricts refs to master and next*. The
+        # The push trigger already restricts refs to master. The
         # env indirection exists because the secrets context is not allowed
         # in a step-level if.
         env:

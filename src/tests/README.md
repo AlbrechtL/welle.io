@@ -379,7 +379,7 @@ Linux (Mesa), so on macOS and Windows they render with Qt Quick's software
 renderer. A test that can't work on a platform skips itself there with
 `QSKIP` and the reason; the workflows don't exclude tests.
 
-The workflows run on pushes to `master` and `next*` and on pull requests.
+The workflows run on pushes to `master` and on pull requests.
 Pull requests only build and test, signing and the nightly upload only run
 for pushes. A new push to a pull request cancels its previous run.
 
@@ -399,7 +399,7 @@ recordings are skipped and so are the smoke tests (output `available`).
 
 The workflows always use the newest commit of the test data repository, for
 every branch of welle.io. Expectations in `manifest.json` must therefore be
-met by `next`: an improvement of the decoder on a feature branch can only
+met by `master`: an improvement of the decoder on a feature branch can only
 tighten them after it has been merged.
 
 ### Windows

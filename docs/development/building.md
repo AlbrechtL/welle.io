@@ -214,7 +214,7 @@ scripts/macos-deploy.sh "$(brew --prefix qt)"
 GitHub Actions performs this build and also tests the packages on newer
 macOS versions. Each deployed application bundle is archived as
 `YYYYMMDD_GITHASH_macOSVERSION_welle-io_ARCH.zip` and kept as a workflow
-artifact. Pushes to `master` or branches starting with `next` also upload the
+artifact. Pushes to `master` also upload the
 package to the nightly server when its credentials are configured. As these
 CI packages use an ad-hoc signature, macOS may require the user to approve
 them in *Privacy & Security* before opening. A stable release still requires

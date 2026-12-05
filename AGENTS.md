@@ -11,7 +11,8 @@ welle.io is a DAB/DAB+ software defined radio: a decoder library
 * The working tree often contains the user's own uncommitted work. Don't
   revert, stash, reformat or commit it. If you are asked to commit, commit
   only your own files (`git add <files>`, not `git add -A`).
-* The development branch is **`next`**. `master` is the release branch.
+* The development branch is **`master`**; releases are tags (`vX.Y`).
+  There is no `next` branch any more.
 * Don't rewrite history that is already on `origin` (no force push).
 * Commit messages, if asked for: `type(scope): summary` (`feat(gui):`,
   `fix(backend):`, `test(gui):`, `docs:` …), English, body explains what
@@ -72,7 +73,8 @@ python3 -m venv /tmp/mkdocs && /tmp/mkdocs/bin/pip install -r docs/requirements.
 * New pages must be added to `nav` in `mkdocs.yml`; `--strict` fails on
   broken links. Run it after every change in `docs/`.
 * `.github/workflows/pages.yml` publishes only from `master`. Don't add a
-  trigger for other branches: the website is tested on `next` first.
+  trigger for other branches: test the website locally (`mkdocs serve`) or
+  with a manual run on a branch, which only builds it.
 * Keep the URLs of the old website: `devices/*.md`, `faq.md`, `info.md`,
   `contact.md`, `impressum.md`, `datenschutzerklaerung.md`, `images/` and
   `download/` must not be renamed or moved (the Flathub metainfo uses
@@ -97,7 +99,7 @@ decoded audio into welle.io**, welle.io only contains the test code.
 * GitHub Actions checks the repository out with the secret
   `WELLE_TEST_DATA_TOKEN` (composite action `.github/actions/test-data`).
   CI always uses the newest test data commit: limits in `manifest.json` must
-  be met by `next`, not only by a feature branch.
+  be met by `master`, not only by a feature branch.
 * Useful clips: `odr_dabmod` (synthetic, DAB + DAB+, DLS, slides; the main
   clip of the UI tests), `uk_11d_2020` (real, with programme types),
   `au_syd_9a` (24 services).

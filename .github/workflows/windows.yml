@@ -7,15 +7,12 @@ name: Windows build
 #                 the installer
 #   package-test  installs the installer on a fresh runner like a user and
 #                 plays a recording with it (src/tests/README.md)
-#   publish       signs and uploads the installers (only pushes to master and
-#                 next)
+#   publish       signs and uploads the installers (only pushes to master)
 
 on:
   push:
     branches:
       - master
-      - next
-      - 'next*'
   pull_request:
   workflow_dispatch:
 
@@ -344,8 +341,7 @@ jobs:
     name: Publish (${{ matrix.arch }})
     needs: package-test
     if: >-
-      github.event_name == 'push' &&
-      (github.ref == 'refs/heads/next' || github.ref == 'refs/heads/master')
+      github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: windows-latest
     strategy:
       fail-fast: false

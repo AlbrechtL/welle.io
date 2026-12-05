@@ -136,7 +136,7 @@ Say in the report which checks ran locally and which only CI can do.
   only the changed files (`git add <files>`), e.g.
   `build(deps): update Qt to 6.13.0` with a body that says why (fixes,
   features) and what was verified. Push only when asked; then watch the
-  workflows with `gh run list --branch next` / `gh run watch`.
+  workflows with `gh run list --branch master` / `gh run watch`.
 * Report a table `dependency | old | new`, the release notes that matter,
   the checks that ran and the ones left for CI.
 

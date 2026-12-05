@@ -11,8 +11,6 @@ on:
   push:
     branches:
       - master
-      - next
-      - 'next*'
   pull_request:
   workflow_dispatch:
 
