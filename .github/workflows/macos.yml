@@ -1,20 +1,28 @@
 name: macOS build
 
+# Jobs:
+#   build         builds welle.io with the tests and runs all of them, creates
+#                 the application package, runs its smoke test and uploads it
+#   package-test  runs the smoke test of the macOS 15 packages on newer macOS
+
 on:
   push:
     branches:
       - master
-      - 'next*'
   pull_request:
   workflow_dispatch:
+
+# A new push to a pull request cancels its previous run. Every other run
+# gets a group of its own (run_id): pushes to the branches publish nightly
+# builds and must neither be cancelled nor wait for each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build:
     name: Build on macOS ${{ matrix.macos }} (${{ matrix.architecture }})
     runs-on: ${{ matrix.runner }}
-    env:
-      # Secrets can't be used in if: conditions directly
-      HAS_TEST_DATA_TOKEN: ${{ secrets.WELLE_TEST_DATA_TOKEN != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -40,7 +48,7 @@ jobs:
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.12.0'
+          version: '6.12.1'
           modules: 'qtcharts qtmultimedia qtshadertools'
           cache: true
 
@@ -51,15 +59,47 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: '1'
         run: brew install ninja fftw faad2 mpg123 lame librtlsdr airspy dylibbundler
 
+      # All recordings for the tests, odr_dabmod also for the smoke test
+      - name: Test data
+        id: test-data
+        uses: ./.github/actions/test-data
+        with:
+          token: ${{ secrets.WELLE_TEST_DATA_TOKEN }}
+          repository: ${{ vars.WELLE_TEST_DATA_REPO }}
+
       - name: Configure
         run: >-
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
           -DRTLSDR=ON
+          -DBUILD_TESTS=ON
 
       - name: Build
         run: cmake --build build --parallel
+
+      # The build tree, before the application bundle is deployed
+      - name: Test
+        env:
+          # Screenshots of the UI tests, for reviewing the user interface
+          WELLE_TEST_SCREENSHOT_DIR: ${{ github.workspace }}/build/ui-screenshots
+        run: ctest --test-dir build --output-on-failure --output-junit junit-ctest.xml --parallel 2
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-macos${{ matrix.macos }}-${{ matrix.architecture }}
+          path: build/junit-ctest.xml
+          if-no-files-found: ignore
+
+      - name: Upload UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-screenshots-macos${{ matrix.macos }}-${{ matrix.architecture }}
+          path: build/ui-screenshots
+          if-no-files-found: ignore
 
       - name: Smoke test
         run: |
@@ -84,37 +124,17 @@ jobs:
 
       # Smoke test: unpack the package like a user and play a recording with
       # it (src/tests/smoke/smoke_test.py)
-      - name: Checkout test data
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ vars.WELLE_TEST_DATA_REPO || 'AlbrechtL/welle.io-test-data' }}
-          token: ${{ secrets.WELLE_TEST_DATA_TOKEN }}
-          path: test-data
-          sparse-checkout: |
-            manifest.json
-            scripts/
-            clips/odr_dabmod.s8.iq.zst
-          sparse-checkout-cone-mode: false
-
       - name: Smoke test (unpacked application, welle-cli of the build)
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
+        if: steps.test-data.outputs.available == 'true'
         run: |
-          command -v zstd || brew install zstd
           mkdir "$RUNNER_TEMP/app"
           ditto -x -k publish/*.zip "$RUNNER_TEMP/app"
           python3 src/tests/smoke/smoke_test.py --test-data test-data \
             --welle-io "$RUNNER_TEMP/app/welle-io.app/Contents/MacOS/welle-io" \
             --welle-cli build/welle-cli --work-dir smoke-test
 
-      - name: No smoke test
-        if: env.HAS_TEST_DATA_TOKEN != 'true'
-        run: echo "::warning::WELLE_TEST_DATA_TOKEN is not available, the smoke test is skipped"
-
       - name: Archive smoke test logs
-        if: always() && env.HAS_TEST_DATA_TOKEN == 'true'
+        if: always() && steps.test-data.outputs.available == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: smoke-test-macos${{ matrix.macos }}-${{ matrix.architecture }}
@@ -131,7 +151,7 @@ jobs:
           compression-level: 0
 
       - name: Upload to nightly server
-        # The push trigger already restricts refs to master and next*. The
+        # The push trigger already restricts refs to master. The
         # env indirection exists because the secrets context is not allowed
         # in a step-level if.
         env:
@@ -159,8 +179,6 @@ jobs:
     # architecture
     if: ${{ !cancelled() }}
     runs-on: ${{ matrix.runner }}
-    env:
-      HAS_TEST_DATA_TOKEN: ${{ secrets.WELLE_TEST_DATA_TOKEN != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -204,36 +222,24 @@ jobs:
           launchctl bootout "gui/$(id -u)/com.apple.iconservices.iconservicesagent" || true
           launchctl disable "gui/$(id -u)/com.apple.iconservices.iconservicesagent"
 
-      - name: Checkout test data
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
-        uses: actions/checkout@v7
+      - name: Test data
+        id: test-data
+        uses: ./.github/actions/test-data
         with:
-          repository: ${{ vars.WELLE_TEST_DATA_REPO || 'AlbrechtL/welle.io-test-data' }}
           token: ${{ secrets.WELLE_TEST_DATA_TOKEN }}
-          path: test-data
-          sparse-checkout: |
-            manifest.json
-            scripts/
-            clips/odr_dabmod.s8.iq.zst
-          sparse-checkout-cone-mode: false
+          repository: ${{ vars.WELLE_TEST_DATA_REPO }}
+          clips: smoke
 
       # The package contains only welle-io, welle-cli is not tested here
       - name: Smoke test (unpacked application)
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
+        if: steps.test-data.outputs.available == 'true'
         run: |
-          command -v zstd || brew install zstd
           python3 src/tests/smoke/smoke_test.py --test-data test-data \
             --welle-io "$RUNNER_TEMP/app/welle-io.app/Contents/MacOS/welle-io" \
             --work-dir smoke-test
 
-      - name: No smoke test
-        if: env.HAS_TEST_DATA_TOKEN != 'true'
-        run: echo "::warning::WELLE_TEST_DATA_TOKEN is not available, the smoke test is skipped"
-
       - name: Archive smoke test logs
-        if: always() && env.HAS_TEST_DATA_TOKEN == 'true'
+        if: always() && steps.test-data.outputs.available == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: smoke-test-macos${{ matrix.macos }}-${{ matrix.architecture }}

@@ -1,0 +1,17 @@
+{
+  "$comment": "vcpkg overlay port of libairspy for the Windows build of welle.io (vcpkg has no airspy port). Generated with the help of an AI assistant (Claude Code).",
+  "name": "airspy",
+  "version": "1.0.10",
+  "description": "Host library of the Airspy R2 and Airspy Mini SDR receivers (libairspy)",
+  "homepage": "https://github.com/airspy/airspyone_host",
+  "license": "BSD-3-Clause",
+  "supports": "windows & !uwp",
+  "dependencies": [
+    "libusb",
+    "pthreads",
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}

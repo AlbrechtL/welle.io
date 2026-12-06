@@ -1,6 +1,6 @@
 # This file was generated with an AI assistant (Claude Code).
 
-find_package(Qt6 COMPONENTS Core Test Network REQUIRED)
+find_package(Qt6 COMPONENTS Core Test REQUIRED)
 
 set(CMAKE_AUTOMOC ON)
 
@@ -17,6 +17,9 @@ target_include_directories(welle_test_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_compile_definitions(welle_test_common PUBLIC
     WELLE_TEST_DATA_DIR_DEFAULT="${WELLE_TEST_DATA_DIR}")
 target_link_libraries(welle_test_common PUBLIC welle Qt6::Core Threads::Threads)
+if(WIN32)
+    target_link_libraries(welle_test_common PUBLIC winmm) # timeBeginPeriod()
+endif()
 
 add_executable(welle-test-probe common/welle_test_probe.cpp)
 target_link_libraries(welle-test-probe PRIVATE welle_test_common)
@@ -35,7 +38,7 @@ target_link_libraries(demod_compare PRIVATE welle_test_common)
 
 # Unit tests, no test data needed
 add_executable(tst_socket unit/tst_socket.cpp)
-target_link_libraries(tst_socket PRIVATE welle Qt6::Test Qt6::Network)
+target_link_libraries(tst_socket PRIVATE welle Qt6::Test)
 add_test(NAME unit.socket COMMAND tst_socket)
 set_tests_properties(unit.socket PROPERTIES LABELS unit TIMEOUT 30)
 
@@ -58,6 +61,11 @@ add_test(NAME unit.mp2_scf_crc COMMAND tst_mp2_scf_crc)
 add_executable(tst_spi unit/tst_spi.cpp)
 target_link_libraries(tst_spi PRIVATE welle_test_common Qt6::Test)
 add_test(NAME unit.spi COMMAND tst_spi)
+
+add_executable(tst_mot_header unit/tst_mot_header.cpp)
+target_link_libraries(tst_mot_header PRIVATE welle_test_common Qt6::Test)
+add_test(NAME unit.mot_header COMMAND tst_mot_header)
+set_tests_properties(unit.mot_header PROPERTIES LABELS unit TIMEOUT 30)
 
 add_executable(tst_software_agc unit/tst_software_agc.cpp)
 target_link_libraries(tst_software_agc PRIVATE welle_test_common Qt6::Test)
@@ -245,6 +253,7 @@ if(TARGET welle-io)
         gui/ui/ui_app.cpp
         gui/ui/ui_app.h
         gui/ui/ui_test_case.h)
+    welle_add_translations(welle_gui_objects) # :/i18n/*.qm, as in welle-io
     target_include_directories(welle_gui_objects PUBLIC
         ${CMAKE_SOURCE_DIR}/src/welle-gui
         ${CMAKE_CURRENT_SOURCE_DIR}/gui
@@ -299,4 +308,9 @@ if(TARGET welle-io)
         list(APPEND receiver_tests hw.v4l2)
     endif()
     set_tests_properties(${receiver_tests} PROPERTIES RESOURCE_LOCK receiver)
+
+    # On Windows the station logos of all test processes are in one folder
+    # (QStandardPaths test mode, gui/gui_test_main.h): the tests that store
+    # logos and expect none at the start must not run at the same time
+    set_tests_properties(gui.ui.playback gui.ui.stations PROPERTIES RESOURCE_LOCK station_logos)
 endif()

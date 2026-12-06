@@ -200,8 +200,12 @@ bool Socket::connect(const std::string& address, int port, int timeout)
 {
     // Preserve an existing connection, as bind() already does. The caller
     // must close it explicitly before connecting again.
-    if (valid() || timeout < 0 || timeout > std::numeric_limits<int>::max() / 1000)
+    if (valid())
         return false;
+    if (timeout < 0 || timeout > std::numeric_limits<int>::max() / 1000) {
+        std::clog << "Socket: Invalid connection timeout: " << timeout << std::endl;
+        return false;
+    }
 
     bool ret = false;
     struct addrinfo hints;

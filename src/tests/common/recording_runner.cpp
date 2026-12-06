@@ -37,6 +37,20 @@
 #include "radio-receiver.h"
 #include "raw_file.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#include <timeapi.h>
+
+// Windows rounds every sleep up to the timer interval, 15.6 ms by default.
+// The receiver waits for data in short sleeps (1-100 us), so a recording that
+// is played faster than real time would take several times longer than on
+// other systems, and the decoders would fall behind. 1 ms while decoding.
+struct WindowsTimerResolution {
+    WindowsTimerResolution() { timeBeginPeriod(1); }
+    ~WindowsTimerResolution() { timeEndPeriod(1); }
+};
+#endif
+
 namespace {
 
 static const std::map<std::string, int> bytesPerIQ = {
@@ -263,6 +277,9 @@ RunResult runRecording(const std::string& fileName,
                        const std::string& format,
                        const RunOptions& options)
 {
+#ifdef _WIN32
+    WindowsTimerResolution timerResolution;
+#endif
     const auto wallStart = std::chrono::steady_clock::now();
 
     RunResult result;
