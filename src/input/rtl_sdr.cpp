@@ -44,7 +44,9 @@
 
 #define READLEN_DEFAULT 8192
 
-// Fallback if function is not defined in shared lib
+// Fallback if function is not defined in shared lib. MSVC has no weak
+// symbols; the Windows build uses an rtl-sdr that has the function.
+#if !defined(_MSC_VER)
 int __attribute__((weak)) rtlsdr_set_bias_tee(rtlsdr_dev_t *dev, int on)
 {
     (void) dev;
@@ -52,6 +54,7 @@ int __attribute__((weak)) rtlsdr_set_bias_tee(rtlsdr_dev_t *dev, int on)
     std::clog << "RTL_SDR: " << "Error: rtlsdr_set_bias_tee() not defined!" << std::endl;
     return false;
 }
+#endif
 
 CRTL_SDR::CRTL_SDR(RadioControllerInterface& radioController) :
     radioController(radioController),

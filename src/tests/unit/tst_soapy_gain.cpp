@@ -1,7 +1,7 @@
 /*
  * SoapySDR software AGC gain direction regression tests.
- * This file is part of welle.io and was generated with the help of an AI
- * assistant (OpenAi Codex 6 Astra).
+ * This file is part of welle.io.
+ * This file was generated with the help of an AI assistant (OpenAI Codex).
  *
  * welle.io is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by

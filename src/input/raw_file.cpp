@@ -32,12 +32,10 @@
 
 #include <string>
 #include <iostream>
-#include <fcntl.h>
+#include <chrono>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/time.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "raw_file.h"
 
@@ -50,10 +48,8 @@
 
 static inline int64_t getMyTime(void)
 {
-    struct timeval tv;
-
-    gettimeofday(&tv, NULL);
-    return ((int64_t)tv.tv_sec * 1000000 + (int64_t)tv.tv_usec);
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 #define INPUT_FRAMEBUFFERSIZE 8 * 32768
@@ -229,11 +225,15 @@ int32_t CRAWFile::getSamples(DSPCOMPLEX* V, int32_t size)
     if (filePointer == nullptr)
         return 0;
 
+    // While playing, wait briefly: the buffer holds only 32 ms of a 16 bit
+    // file, and with the 15.6 ms sleeps of Windows the reader thread can't
+    // refill it during a 100 ms wait, so the file played far slower than
+    // real time there
     while ((int32_t)(SampleBuffer.GetRingBufferReadAvailable()) < IQByteSize * size)
         if (readerPausing)
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         else
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
     return convertSamples(SampleBuffer, V, size);
 }
