@@ -67,7 +67,6 @@ OFDMProcessor::OFDMProcessor(
     T_u(params.T_u),
     T_s(params.T_s),
     T_F(params.T_F),
-    oscillatorTable(INPUT_RATE),
     phaseRef(params, rro.fftPlacementMethod),
     ofdmDecoder(params, ri, fic, msc),
     coarseEstimator(params),
@@ -88,10 +87,6 @@ OFDMProcessor::OFDMProcessor(
      * map the result on (soft) bits and hand over control for handling
      * the decoded symbols
      */
-
-    for (int i = 0; i < INPUT_RATE; i ++)
-        oscillatorTable[i] = DSPCOMPLEX(cos(2.0 * M_PI * i / INPUT_RATE),
-                sin(2.0 * M_PI * i / INPUT_RATE));
 
     ofdmDecoder.setDemodulationMethod(rro.demodulationMethod);
 }
@@ -118,7 +113,7 @@ void OFDMProcessor::restart()
     fineCorrector      = 0;
     syncBufferIndex    = 0;
     sLevel             = 0;
-    localPhase         = 0;
+    shifter.reset();
     scanSamples        = 0;
     input.restart();
     running            = true;
@@ -164,9 +159,8 @@ DSPCOMPLEX OFDMProcessor::getSample(int32_t phase)
     //
     //  OK, we have a sample!!
     //  first: adjust frequency. We need Hz accuracy
-    localPhase  -= phase;
-    localPhase  = (localPhase + INPUT_RATE) % INPUT_RATE;
-    temp        *= oscillatorTable[localPhase];
+    shifter.setShift(phase);
+    shifter.rotate(&temp, 1);
     sLevel      = 0.00001 * l1_norm(temp) + (1 - 0.00001) * sLevel;
 #define N   5
     if (++ sampleCnt > INPUT_RATE / N) {
@@ -179,8 +173,6 @@ DSPCOMPLEX OFDMProcessor::getSample(int32_t phase)
 
 void OFDMProcessor::getSamples(DSPCOMPLEX *v, int16_t n, int32_t phase)
 {
-    int32_t     i;
-
     if (!running)
         throw NotRunningAnymore();
     if (n > bufferContent) {
@@ -203,12 +195,10 @@ void OFDMProcessor::getSamples(DSPCOMPLEX *v, int16_t n, int32_t phase)
 
     //  OK, we have samples!!
     //  first: adjust frequency. We need Hz accuracy
-    for (i = 0; i < n; i ++) {
-        localPhase  -= phase;
-        localPhase   = (localPhase + INPUT_RATE) % INPUT_RATE;
-        v[i]    *= oscillatorTable[localPhase];
+    shifter.setShift(phase);
+    shifter.rotate(v, n);
+    for (int16_t i = 0; i < n; i ++)
         sLevel   = 0.00001 * l1_norm(v[i]) + (1 - 0.00001) * sLevel;
-    }
 
     sampleCnt += n;
     if (sampleCnt > INPUT_RATE / N) {
