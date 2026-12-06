@@ -47,11 +47,13 @@
 
 // commands are packed in 5 bytes, one "command byte"
 // and an integer parameter
+#pragma pack(push, 1)
 struct command
 {
     unsigned char cmd;
     unsigned int param;
-}__attribute__((packed));
+};
+#pragma pack(pop)
 
 enum rtlsdr_tuner {
     RTLSDR_TUNER_UNKNOWN = 0,
@@ -234,6 +236,7 @@ void CRTL_TCP_Client::receiveData(void)
 
         if (ret == 0) {
             handleDisconnect();
+            return;
         }
         else if (ret == -1) {
 #if defined(_WIN32)
@@ -244,6 +247,7 @@ void CRTL_TCP_Client::receiveData(void)
             }
             else if (WSAGetLastError() == WSAECONNRESET || WSAGetLastError() == WSAEBADF) {
                 handleDisconnect();
+                return;
             }
             else {
                 std::wstring s;
@@ -259,6 +263,7 @@ void CRTL_TCP_Client::receiveData(void)
             }
             else if (errno == ECONNRESET || errno == EBADF) {
                 handleDisconnect();
+                return;
             }
             else {
                 std::string errstr = strerror(errno);
@@ -343,7 +348,7 @@ void CRTL_TCP_Client::receiveData(void)
             std::lock_guard<std::mutex> lock(bufferTransferMutex);
             if (generation != bufferGeneration) return;
             if (sampleNetworkBuffer.GetRingBufferWriteAvailable() >= int(buffer.size())) {
-                // Preserve next's intentional discard of old-frequency samples.
+                // Preserve the intentional discard of old-frequency samples.
                 const size_t skip = std::min(discardBytes.load(), buffer.size());
                 discardBytes -= skip;
                 sampleNetworkBuffer.putDataIntoBuffer(buffer.data() + skip, buffer.size() - skip);
@@ -505,14 +510,35 @@ void CRTL_TCP_Client::receiveAndReconnect()
         }
 
         if (!connected) {
-            std::clog << "RTL_TCP_CLIENT: Try to connect to server " <<
-                serverAddress << ":" << serverPort << std::endl;
+            int attempt = 0;
+            const int maxAttempts = 5;
+            while (!connected && rtlsdrRunning && attempt < maxAttempts) {
+                attempt++;
+                std::clog << "RTL_TCP_CLIENT: Try to connect to server " <<
+                    serverAddress << ":" << serverPort;
+                if (maxAttempts > 1) {
+                    std::clog << " (attempt " << attempt << "/" << maxAttempts << ")";
+                }
+                std::clog << std::endl;
 
-            try {
-                connected = sock.connect(serverAddress, serverPort, 2);
-            }
-            catch(const std::runtime_error& e) {
-                std::clog << "RTL_TCP_CLIENT: " << e.what() << std::endl;
+                try {
+                    connected = sock.connect(serverAddress, serverPort, 2);
+                }
+                catch(const std::runtime_error& e) {
+                    std::clog << "RTL_TCP_CLIENT: " << e.what() << std::endl;
+                }
+
+                if (connected) {
+                    break;
+                }
+
+                if (attempt < maxAttempts && rtlsdrRunning) {
+                    lock.unlock();
+                    for (int s = 0; s < 10 && rtlsdrRunning; ++s) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    }
+                    lock.lock();
+                }
             }
 
             if (connected) {

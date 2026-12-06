@@ -13,6 +13,9 @@ typedef unsigned char data_t;
 #define INDEX_OF (rs->index_of)
 #define GENPOLY (rs->genpoly)
 #define NROOTS (rs->nroots)
+/* Upper bound of NROOTS for 8-bit symbols (init_rs: nroots < 256), so that
+ * decode_rs.h needs no variable length arrays (MSVC has none) */
+#define NROOTS_MAX 255
 #define FCR (rs->fcr)
 #define PRIM (rs->prim)
 #define IPRIM (rs->iprim)

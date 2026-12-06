@@ -1,0 +1,115 @@
+# Checks out the private test data repository (welle.io-test-data) and
+# prepares it for the tests. Used by linux.yml, macos.yml and windows.yml.
+#
+#   clips: all    every recording, unpacked; sets WELLE_TEST_DATA_DIR for the
+#                 following steps (ctest)
+#   clips: smoke  only manifest.json, scripts/ and odr_dabmod for the smoke
+#                 test of the packages (src/tests/smoke/smoke_test.py unpacks
+#                 the clip itself)
+#
+# Without a token (e.g. pull requests from forks) nothing is checked out, the
+# action writes a warning and sets the output "available" to "false"; the
+# tests that need recordings then skip. See src/tests/README.md.
+#
+# This file was generated with the help of an AI assistant (Claude Code).
+#
+# welle.io is free software; you can redistribute it and/or modify it under
+# the terms of the GNU General Public License as published by the Free
+# Software Foundation; either version 2 of the License, or (at your option)
+# any later version.
+#
+# welle.io is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+# FOR A PARTICULAR PURPOSE. See the GNU General Public License for more
+# details.
+#
+# You should have received a copy of the GNU General Public License along
+# with welle.io; if not, write to the Free Software Foundation, Inc.,
+# 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA
+
+name: welle.io test data
+description: Check out and unpack the welle.io test recordings
+
+inputs:
+  token:
+    description: Token with read access to the test data repository (secrets.WELLE_TEST_DATA_TOKEN)
+    required: false
+    default: ''
+  repository:
+    description: Test data repository (vars.WELLE_TEST_DATA_REPO)
+    required: false
+    default: ''
+  clips:
+    description: "'all' (every recording, unpacked) or 'smoke' (only odr_dabmod)"
+    required: false
+    default: all
+  path:
+    description: Checkout directory, relative to the workspace
+    required: false
+    default: test-data
+
+outputs:
+  available:
+    description: "'true' if the test data was checked out"
+    value: ${{ steps.check.outputs.available }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check token
+      id: check
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        CLIPS: ${{ inputs.clips }}
+      run: |
+        case "$CLIPS" in
+          all|smoke) ;;
+          *) echo "::error::clips must be 'all' or 'smoke', not '$CLIPS'"; exit 1 ;;
+        esac
+        if [ -n "$TOKEN" ]; then
+          echo "available=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::WELLE_TEST_DATA_TOKEN is not available, the tests with recordings and the smoke tests are skipped"
+          echo "available=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Checkout test data
+      if: steps.check.outputs.available == 'true'
+      uses: actions/checkout@v7
+      with:
+        repository: ${{ inputs.repository || 'AlbrechtL/welle.io-test-data' }}
+        token: ${{ inputs.token }}
+        path: ${{ inputs.path }}
+        # One path per line (fromJSON turns \n into line breaks); empty: everything
+        sparse-checkout: ${{ inputs.clips == 'smoke' && fromJSON('"manifest.json\nscripts/\nclips/odr_dabmod.s8.iq.zst"') || '' }}
+        sparse-checkout-cone-mode: false
+
+    # The clips are compressed with zstd
+    - name: Install zstd
+      if: steps.check.outputs.available == 'true'
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+      run: |
+        command -v zstd && exit 0
+        case "$RUNNER_OS" in
+          Linux)
+            sudo=$(command -v sudo || true)
+            $sudo apt-get update && $sudo apt-get -y install zstd ;;
+          macOS) brew install zstd ;;
+          Windows) choco install -y --no-progress zstandard ;;
+        esac
+
+    - name: Unpack test data
+      if: steps.check.outputs.available == 'true' && inputs.clips == 'all'
+      shell: bash
+      env:
+        DATA_PATH: ${{ inputs.path }}
+      run: |
+        python=$(command -v python3 || command -v python)
+        "$python" "$DATA_PATH/scripts/prepare_test_data.py" --unpack
+        dir="$GITHUB_WORKSPACE/$DATA_PATH"
+        # Native path for the Windows programs (ctest, the test executables)
+        if [ "$RUNNER_OS" = Windows ]; then dir=$(cygpath -w "$dir"); fi
+        echo "WELLE_TEST_DATA_DIR=$dir" >> "$GITHUB_ENV"

@@ -346,22 +346,6 @@ jobs:
           password: ${{ secrets.SFTP_PASSWORD }}
           local_dir: publish/
 
-      - name: Build with qmake
-        id: build_apk_qmake
-        run: |
-            set -x
-            echo $PWD
-
-            mkdir -p qmake-build
-            cd qmake-build
-            ${QT_INSTALL_BINDIR}/qmake \
-              ../welle.io.pro
-
-            make V=1 apk
-            cd ..
-
-            ls -al qmake-build/src/welle-gui/android-build/build/outputs/apk/debug/android-build-debug.apk
-
       - name: Archive artifacts (welle.io apk)
         if: always() && steps.build_apk.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -370,26 +354,10 @@ jobs:
           path: build/android-build/build/outputs/apk/*/*.apk
           if-no-files-found: error
 
-      - name: Archive artifacts (welle.io apk built by qmake)
-        if: always() && steps.build_apk_qmake.outcome == 'success'
-        uses: actions/upload-artifact@v7
-        with:
-          name: welle.io apk built by qmake (arm64-v8a only)
-          path: qmake-build/src/welle-gui/android-build/build/outputs/apk/debug/android-build-debug.apk
-          if-no-files-found: error
-
       - name: Archive artifacts (welle.io build dir)
         if: always() && steps.build_apk.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
           name: welle.io build dir
           path: build/*
-          if-no-files-found: error
-
-      - name: Archive artifacts (welle.io qmake-build dir)
-        if: always() && steps.build_apk_qmake.outcome == 'failure'
-        uses: actions/upload-artifact@v7
-        with:
-          name: welle.io qmake-build dir
-          path: qmake-build/*
           if-no-files-found: error

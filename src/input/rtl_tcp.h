@@ -63,6 +63,7 @@ public:
     int getFrequency(void) const;
     bool restart(void);
     bool is_ok(void);
+    bool isConnected(void) const override { return connected; }
     int32_t getSamples(DSPCOMPLEX* V, int32_t size);
     std::vector<DSPCOMPLEX> getSpectrumSamples(int size);
     int32_t getSamplesToRead(void);
@@ -93,7 +94,8 @@ private:
     void joinThreads(void);
 
     std::mutex mutex;
-    // Serialize buffer access with reset; never held during socket IO/sleep.
+    // Serialize reset with all ring-buffer access and the complete transfer.
+    // Never held during socket IO/sleep; the generation cancels pending reads.
     std::mutex bufferTransferMutex;
     uint64_t bufferGeneration = 0;
     Socket sock;

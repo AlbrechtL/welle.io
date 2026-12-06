@@ -19,11 +19,10 @@
  */
 
 #include <QtTest>
-#include <QTcpServer>
-#include <QTcpSocket>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
-#include <future>
+#include <cmath>
 #include <limits>
 #include <thread>
 #include "input/rtl_tcp.h"
@@ -39,63 +38,175 @@ uint8_t sampleByte(uint64_t index) {
     x ^= x >> 16;
     return uint8_t(x >> ((index & 1) * 8));
 }
-// Qt sockets stay on their owning thread. Bounded waits allow cleanup even
-// after a failed assertion or a client that stops reading.
+// A native loopback peer avoids Qt's blocking waitFor* functions, which are
+// documented to fail intermittently on Windows. Own handles until all workers
+// have joined. Nonblocking send/recv loops check cancellation: shutdown alone
+// does not reliably release a blocked Windows send to an unread peer.
+struct NativeSocket {
+    using Handle = decltype(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
+    Handle handle = INVALID_SOCKET;
+    NativeSocket() = default;
+    NativeSocket(const NativeSocket&) = delete;
+    NativeSocket& operator=(const NativeSocket&) = delete;
+    ~NativeSocket() { close(); }
+    bool valid() const { return handle != INVALID_SOCKET; }
+    bool nonblocking() {
+#ifdef _WIN32
+        u_long enabled = 1;
+        return ::ioctlsocket(handle, FIONBIO, &enabled) == 0;
+#else
+        const int flags = ::fcntl(handle, F_GETFL, 0);
+        return flags >= 0 && ::fcntl(handle, F_SETFL, flags | O_NONBLOCK) == 0;
+#endif
+    }
+    void shutdown() {
+        if (!valid()) return;
+#ifdef _WIN32
+        ::shutdown(handle, SD_BOTH);
+#else
+        ::shutdown(handle, SHUT_RDWR);
+#endif
+    }
+    void close() {
+        if (!valid()) return;
+#ifdef _WIN32
+        ::closesocket(handle);
+#else
+        ::close(handle);
+#endif
+        handle = INVALID_SOCKET;
+    }
+};
+
+struct Listener {
+    NativeSocket socket;
+    uint16_t port = 0;
+    bool open() {
+        socket.handle = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (!socket.valid()) return false;
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        // Port zero gives every parallel scenario a distinct ephemeral port.
+        if (::bind(socket.handle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0)
+            return false;
+#ifdef _WIN32
+        int length = sizeof(address);
+#else
+        socklen_t length = sizeof(address);
+#endif
+        if (::getsockname(socket.handle, reinterpret_cast<sockaddr*>(&address), &length) != 0 ||
+                ::listen(socket.handle, 4) != 0)
+            return false;
+        port = ntohs(address.sin_port);
+        return true;
+    }
+};
+
+bool retrySocketIO() {
+#ifdef _WIN32
+    const int error = ::WSAGetLastError();
+    return error == WSAEWOULDBLOCK || error == WSAEINTR;
+#else
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+}
+
+bool sendAll(NativeSocket& socket, const void* data, size_t size,
+             const std::atomic<bool>* running = nullptr) {
+    const auto* bytes = static_cast<const char*>(data);
+    size_t sent = 0;
+    while (sent < size) {
+        if (running && !running->load()) return false;
+        const auto count = ::send(socket.handle, bytes + sent, int(size - sent), MSG_NOSIGNAL);
+        if (count < 0 && retrySocketIO()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        if (count <= 0) return false;
+        sent += size_t(count);
+    }
+    return true;
+}
+
 class Source {
 public:
     std::atomic<bool> running{true};
     std::atomic<bool> failed{false};
     std::atomic<bool> commandsSeen{false};
-    std::thread thread;
     uint16_t port = 0;
-    ~Source() { running = false; if (thread.joinable()) thread.join(); }
+    ~Source() {
+        running = false;
+        // Wake accept even if a test failed before connecting its client.
+        if (thread.joinable()) {
+            Socket wake;
+            try { wake.connect("127.0.0.1", port, 1); }
+            catch (...) { /* The CTest deadline still bounds a failed wakeup. */ }
+        }
+        {
+            std::lock_guard<std::mutex> lock(peerMutex);
+            peer.shutdown();
+        }
+        if (thread.joinable()) thread.join();
+        if (commandThread.joinable()) commandThread.join();
+    }
     void start(uint64_t byteLimit = 0, bool withHeader = true, double ppm = 0) {
-        std::promise<uint16_t> ready;
-        auto result = ready.get_future();
-        thread = std::thread([this, byteLimit, withHeader, ppm, ready = std::move(ready)]() mutable {
-            QTcpServer listener;
-            if (!listener.listen(QHostAddress::LocalHost, 0)) {
-                ready.set_value(0); return;
+        if (!listener.open()) { failed = true; return; }
+        port = listener.port;
+        thread = std::thread([this, byteLimit, withHeader, ppm] {
+            const auto accepted = ::accept(listener.socket.handle, nullptr, nullptr);
+            {
+                std::lock_guard<std::mutex> lock(peerMutex);
+                peer.handle = accepted;
             }
-            ready.set_value(listener.serverPort());
-            while (running && !listener.hasPendingConnections())
-                listener.waitForNewConnection(20);
             if (!running) return;
-            std::unique_ptr<QTcpSocket> socket(listener.nextPendingConnection());
-            if (!socket) { failed = true; return; }
+            if (!peer.valid() || !peer.nonblocking()) { failed = true; return; }
+#ifdef SO_NOSIGPIPE
+            int noSigpipe = 1;
+            ::setsockopt(peer.handle, SOL_SOCKET, SO_NOSIGPIPE, &noSigpipe, sizeof(noSigpipe));
+#endif
+            commandThread = std::thread([this] {
+                char commands[256];
+                while (running) {
+                    const auto count = ::recv(peer.handle, commands, sizeof(commands), 0);
+                    if (count < 0 && retrySocketIO()) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        continue;
+                    }
+                    if (count <= 0) break;
+                    commandsSeen = true;
+                }
+            });
             // Deliberately split RTL0 metadata across writes.
             const char header[12] = {'R','T','L','0',0,0,0,5,0,0,0,29};
             if (withHeader) {
-                socket->write(header, 5); socket->waitForBytesWritten(100);
+                if (!sendAll(peer, header, 5, &running)) return;
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                socket->write(header + 5, 7);
+                if (!sendAll(peer, header + 5, 7, &running)) return;
             }
             uint64_t sent = 0;
             const auto start = Clock::now();
             const double rate = 2.0 * INPUT_RATE * (1 + ppm / 1e6);
-            QByteArray bytes(8192, 0);
-            while (running && socket->state() == QAbstractSocket::ConnectedState) {
+            std::vector<uint8_t> bytes(8192);
+            while (running) {
                 if (byteLimit && sent >= byteLimit) {
-                    socket->waitForReadyRead(20);
-                    if (!socket->readAll().isEmpty()) commandsSeen = true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
                     continue;
                 }
-                for (int i = 0; i < bytes.size(); ++i) bytes[i] = char(sampleByte(sent + i));
-                if (socket->write(bytes) != bytes.size()) { failed = true; break; }
-                while (running && socket->bytesToWrite() > 0) {
-                    socket->waitForBytesWritten(20);
-                    if (socket->state() != QAbstractSocket::ConnectedState) break;
-                }
-                if (!socket->readAll().isEmpty()) commandsSeen = true;
-                socket->waitForReadyRead(0);
+                for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = sampleByte(sent + i);
+                if (!sendAll(peer, bytes.data(), bytes.size(), &running)) break;
                 sent += bytes.size();
                 std::this_thread::sleep_until(start + std::chrono::duration_cast<Clock::duration>(
                     std::chrono::duration<double>(sent / rate)));
             }
-            socket->abort();
         });
-        port = result.get();
     }
+private:
+    Listener listener;
+    NativeSocket peer;
+    std::mutex peerMutex;
+    std::thread thread;
+    std::thread commandThread;
 };
 }
 
@@ -103,6 +214,30 @@ class RtlTcpFlowTests : public QObject {
     Q_OBJECT
 private slots:
     void initTestCase() { hideDebugOutput(); }
+
+    void sourceCleanup_data() {
+        QTest::addColumn<bool>("connectPeer");
+        QTest::newRow("without-client") << false;
+        QTest::newRow("unread-peer") << true;
+    }
+    void sourceCleanup() {
+        QFETCH(bool, connectPeer);
+        // Keep the peer open until after the source has been destroyed.
+        Socket client;
+        Clock::time_point cleanupStarted;
+        {
+            Source server;
+            server.start();
+            QVERIFY(server.port != 0);
+            if (connectPeer) {
+                QVERIFY(client.connect("127.0.0.1", server.port, 2));
+                // Leave the peer unread so the sender encounters backpressure.
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+            cleanupStarted = Clock::now();
+        }
+        QVERIFY(Clock::now() - cleanupStarted < std::chrono::seconds(2));
+    }
 
     void fullDecoderPreservesBytes() {
         RingBuffer<uint8_t> source(128), destination(16);
@@ -193,21 +328,18 @@ private slots:
     }
     void incompleteHeaderDisconnect() {
         QFETCH(int, length);
-        QTcpServer server;
-        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        Listener server;
+        QVERIFY(server.open());
         NullRadioController controller;
         CRTL_TCP_Client input(controller);
-        input.connected = input.sock.connect("127.0.0.1", server.serverPort(), 2);
+        input.connected = input.sock.connect("127.0.0.1", server.port, 2);
         QVERIFY(input.connected);
-        QVERIFY(server.waitForNewConnection(2000));
-        std::unique_ptr<QTcpSocket> peer(server.nextPendingConnection());
-        QVERIFY(peer != nullptr);
+        NativeSocket peer;
+        peer.handle = ::accept(server.socket.handle, nullptr, nullptr);
+        QVERIFY(peer.valid());
         const QByteArray header = QByteArray::fromHex("52544c30000000050000001d");
-        if (length) {
-            QCOMPARE(peer->write(header.constData(), length), qint64(length));
-            QVERIFY(peer->waitForBytesWritten(2000));
-        }
-        peer->disconnectFromHost();
+        QVERIFY(sendAll(peer, header.constData(), size_t(length)));
+        peer.close();
         input.rtlsdrRunning = true;
         std::atomic<bool> finished{false}, failed{false};
         input.receiveThread = std::thread([&] {
@@ -338,13 +470,18 @@ private slots:
         int observations = 0;
         const auto measuring = Clock::now() + std::chrono::seconds(30);
         while (Clock::now() < until) {
-            const int count = input.getSamples(samples.data(), samples.size());
-            for (int i = 0; i < count; ++i) {
-                const float re = (float(sampleByte(consumed)) - 128) / 128;
-                const float im = (float(sampleByte(consumed + 1)) - 128) / 128;
-                if (samples[i].real() != re || samples[i].imag() != im)
-                    QFAIL(qPrintable(QString("IQ mismatch at byte %1").arg(consumed)));
-                consumed += 2;
+            // Drain the receiver before sleeping; a coarse timer must not
+            // turn this clock-tracking test into a stalled-decoder test.
+            int count;
+            while (Clock::now() < until &&
+                    (count = input.getSamples(samples.data(), samples.size())) > 0) {
+                for (int i = 0; i < count; ++i) {
+                    const float re = (float(sampleByte(consumed)) - 128) / 128;
+                    const float im = (float(sampleByte(consumed + 1)) - 128) / 128;
+                    if (samples[i].real() != re || samples[i].imag() != im)
+                        QFAIL(qPrintable(QString("IQ mismatch at byte %1").arg(consumed)));
+                    consumed += 2;
+                }
             }
             if (Clock::now() >= measuring) {
                 std::lock_guard<std::mutex> lock(input.bufferTransferMutex);
@@ -455,7 +592,6 @@ private slots:
             QCOMPARE(samples[i].imag(), (float(sampleByte(first+2*i+1))-128)/128);
         }
         QVERIFY(!server.failed);
-
     }
 };
 QTEST_GUILESS_MAIN(RtlTcpFlowTests)

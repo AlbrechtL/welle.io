@@ -98,7 +98,8 @@ static std::string mpg123Version()
 {
 #if defined(OPT_GENERIC)
     return BUILTIN_MPG123_VERSION " (built in)";
-#elif MPG123_API_VERSION >= 48
+#elif MPG123_API_VERSION >= 48 && !defined(_MSC_VER)
+    // mpg123 1.33 doesn't export mpg123_distversion() from its MSVC DLL
     return mpg123_distversion(nullptr, nullptr, nullptr);
 #else
     return "API " + std::to_string(MPG123_API_VERSION);

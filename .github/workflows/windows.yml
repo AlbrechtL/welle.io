@@ -1,157 +1,379 @@
 name: Windows build
 
+# Windows installers for x64 and ARM64: CMake, Visual Studio 2022, Qt for MSVC
+# and the libraries of vcpkg built from source (vcpkg.json,
+# docs/development/building.md). Jobs:
+#   build         builds welle.io with the tests, runs all of them, creates
+#                 the installer
+#   package-test  installs the installer on a fresh runner like a user and
+#                 plays a recording with it (src/tests/README.md)
+#   publish       signs and uploads the installers (only pushes to master)
+
 on:
   push:
     branches:
       - master
-      - next
-      - 'next*'
+  pull_request:
+  workflow_dispatch:
+
+# A new push to a pull request cancels its previous run. Every other run
+# gets a group of its own (run_id): pushes to the branches publish nightly
+# builds and must neither be cancelled nor wait for each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: '6.12.1'
+  # WinUSB driver installer for rtl-sdr and Airspy, part of the installer
+  ZADIG_URL: 'https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe'
+  ZADIG_SHA256: '4ecaa95df3da3621486a043aef8b3050b8bafe7c901402871e816229ef82039b'
+  # Without a console window (as on the runners) Qt writes its messages and
+  # the output of Qt Test to the debugger (OutputDebugString) instead of the
+  # console streams, so they would be missing in the logs
+  QT_FORCE_STDERR_LOGGING: '1'
+  QT_ASSUME_STDERR_HAS_CONSOLE: '1'
 
 jobs:
-  qtbuild:
-    name: Build with Qt
-    runs-on: windows-latest
-    env:
-      # Secrets can't be used in if: conditions directly
-      HAS_TEST_DATA_TOKEN: ${{ secrets.WELLE_TEST_DATA_TOKEN != '' }}
+  build:
+    name: Build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            qt_arch: win64_msvc2022_64
+            msvc_arch: amd64
+            vc_tools: x86.x64
+          - arch: arm64
+            runner: windows-11-arm
+            qt_arch: win64_msvc2022_arm64
+            msvc_arch: arm64
+            vc_tools: ARM64
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # tags for "git describe"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.12.0'
+          version: ${{ env.QT_VERSION }}
           modules: 'qtcharts qtmultimedia qtshadertools'
-          arch: 'win64_mingw'
-          tools: 'tools_mingw1310'
+          arch: ${{ matrix.qt_arch }}
           # aqtinstall 3.3.0 doesn't know the Windows repository layout of
           # Qt 6.11 and newer (one folder per compiler); fixed on master but
           # not released yet. Go back to the default once a release has it.
           aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@076e1659807d0b362a3ed684d54c2e9c775eb9c7'
-      - name: Checkout
-        uses: actions/checkout@v7
 
-      - run: git fetch --prune --unshallow --tags
-        
-      - name: Preapre build
-        run: |            
-            echo "Create a build directory"
-            md build
-            cd build
-            md release
-            
-            echo "Get all headers and DLLs for the build"
-            cd ../..
-            git clone https://github.com/AlbrechtL/welle.io-win-libs.git
-
-      - name: Display environment variables
-        run: | 
-          Get-ChildItem Env:
-     
-      - name: Build
-        id: build
+      # Visual Studio 2022 with the C++ tools is part of both runner images.
+      # Load its build environment (vcvarsall.bat) for the following steps,
+      # so that CMake with Ninja finds the compiler.
+      - name: Set up Visual Studio
         run: |
-            cd build/release
-            qmake ../..
-            mingw32-make -j4
+            $vswhere = "${Env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vs = & $vswhere -latest -products * -property installationPath `
+                -requires Microsoft.VisualStudio.Component.VC.Tools.${{ matrix.vc_tools }}
+            if (!$vs) { echo "::error::No Visual Studio with C++ tools for ${{ matrix.arch }}"; exit 1 }
+            echo "Visual Studio: $vs"
+            $before = @{}
+            Get-ChildItem Env: | ForEach-Object { $before[$_.Name] = $_.Value }
+            cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" ${{ matrix.msvc_arch }} >nul && set" | ForEach-Object {
+                if ($_ -match '^([^=]+)=(.*)$' -and $before[$Matches[1]] -ne $Matches[2]) {
+                    "$($Matches[1])=$($Matches[2])" >> $Env:GITHUB_ENV
+                }
+            }
+            if ($LASTEXITCODE -ne 0) { echo "::error::vcvarsall.bat failed"; exit 1 }
 
-      - name: Create installer
-        id: create_installer
+      # vcpkg at the commit of "builtin-baseline" in vcpkg.json. The built
+      # libraries are cached (binary cache), so only a change of vcpkg.json or
+      # of the overlay ports builds them again.
+      - name: Set up vcpkg
         run: |
-            echo "*** Create new folders ***"
-            New-Item -ItemType directory -Path installer
-            New-Item -ItemType directory -Path to_publish
-            New-Item -ItemType directory -Path publish
-            New-Item -ItemType directory -Path publish_production
-            
-            echo "*** Copy non QT DLLs from welle.io-win-libs repository ***"
-            Copy-Item ..\welle.io-win-libs\x64\*.dll installer -recurse # Libs
-            Copy-Item ..\welle.io-win-libs\x64\*.exe installer -recurse # Microsoft Visual C++ Redistributable 
-            Copy-Item ..\welle.io-win-libs\zadig*.exe installer
-            
-            echo "*** Copy welle-io binary files ***"
-            Copy-Item build\release\src\welle-gui\release\welle-io.exe installer
-            
-            # Deploy QT and related plugins
-            echo "*** Deploy QT and related plugins ***"
-            & windeployqt installer\welle-io.exe --qmldir src\welle-gui\QML\ --no-translations
-
-            # For some reason windeployqt deploys the wrong DLLs
-            Copy-Item $Env:QT_ROOT_DIR\bin\libgcc_s_seh-1.dll installer
-            Copy-Item $Env:QT_ROOT_DIR\bin\libwinpthread-1.dll installer
-            Copy-Item $Env:QT_ROOT_DIR\bin\libstdc++-6.dll installer
-
-            echo ""*** Create filename "***"
-            $current_date=$(Get-Date -Format 'yyyyMMdd')
-            $git_hash=$(git -C . rev-parse --short HEAD)
-            $Filename = $current_date + "_" + $git_hash + "_Windows_welle-io-setup_x64"
-
-            echo ""*** Run InnoSetup "***"
-            & ISCC /Oto_publish\ /F$Filename /DGitHash=$git_hash windows_installer.iss
-
-      # Smoke test: install with the installer like a user and play a
-      # recording with it (src/tests/smoke/smoke_test.py)
-      - name: Checkout test data
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ vars.WELLE_TEST_DATA_REPO || 'AlbrechtL/welle.io-test-data' }}
-          token: ${{ secrets.WELLE_TEST_DATA_TOKEN }}
-          path: test-data
-          sparse-checkout: |
-            manifest.json
-            scripts/
-            clips/odr_dabmod.s8.iq.zst
-          sparse-checkout-cone-mode: false
-
-      - name: Smoke test (installed welle.io)
-        if: env.HAS_TEST_DATA_TOKEN == 'true'
-        run: |
-            if (!(Get-Command zstd -ErrorAction SilentlyContinue)) { choco install -y zstandard }
-            $installDir = "$Env:RUNNER_TEMP\welle.io"
-            $installer = Get-ChildItem to_publish\*.exe | Select-Object -First 1
-            $setup = Start-Process -FilePath $installer.FullName -Wait -PassThru `
-                -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$installDir`"", "/LOG=`"$Env:RUNNER_TEMP\install.log`""
-            if ($setup.ExitCode -ne 0) { Get-Content "$Env:RUNNER_TEMP\install.log"; exit 1 }
-            python src\tests\smoke\smoke_test.py --test-data test-data --welle-io "$installDir\welle-io.exe" --work-dir smoke-test
+            $vcpkg = "$Env:RUNNER_TEMP\vcpkg"
+            $baseline = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+            git clone --quiet https://github.com/microsoft/vcpkg.git $vcpkg
+            git -C $vcpkg -c advice.detachedHead=false checkout --quiet $baseline
+            & "$vcpkg\bootstrap-vcpkg.bat" -disableMetrics
             if ($LASTEXITCODE -ne 0) { exit 1 }
+            New-Item -ItemType Directory -Force "$Env:RUNNER_TEMP\vcpkg-cache" | Out-Null
+            "VCPKG_ROOT=$vcpkg" >> $Env:GITHUB_ENV
+            "VCPKG_BINARY_SOURCES=clear;files,$Env:RUNNER_TEMP\vcpkg-cache,readwrite" >> $Env:GITHUB_ENV
+            if (!(Get-Command ninja -ErrorAction SilentlyContinue)) { choco install -y --no-progress ninja }
 
-      - name: No smoke test
-        if: env.HAS_TEST_DATA_TOKEN != 'true'
-        run: echo "::warning::WELLE_TEST_DATA_TOKEN is not available, the smoke test is skipped"
+      - name: Restore vcpkg packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}\vcpkg-cache
+          key: vcpkg-${{ matrix.arch }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-ports/**') }}
+          restore-keys: vcpkg-${{ matrix.arch }}-
 
-      - name: Archive smoke test logs
-        if: always() && env.HAS_TEST_DATA_TOKEN == 'true'
+      - name: Test data
+        uses: ./.github/actions/test-data
+        with:
+          token: ${{ secrets.WELLE_TEST_DATA_TOKEN }}
+          repository: ${{ vars.WELLE_TEST_DATA_REPO }}
+
+      - name: Configure
+        id: configure
+        run: |
+            cmake --preset windows-${{ matrix.arch }} "-DWELLE_TEST_DATA_DIR=$Env:WELLE_TEST_DATA_DIR"
+            if ($LASTEXITCODE -ne 0) {
+                Get-ChildItem build\windows-${{ matrix.arch }}\vcpkg-manifest-install.log, $Env:VCPKG_ROOT\buildtrees\*\*.log -ErrorAction SilentlyContinue |
+                    ForEach-Object { Write-Host "::group::$($_.FullName)"; Get-Content $_.FullName -Tail 200; Write-Host "::endgroup::" }
+                exit 1
+            }
+
+      # Right after vcpkg has built the libraries, also if a later step fails
+      - name: Save vcpkg packages
+        if: steps.configure.outcome == 'success' && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}\vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      - name: Build
+        run: cmake --build --preset windows-${{ matrix.arch }} -- -k 0 # all errors at once
+
+      # All tests with the recordings of the test data, decoded by this
+      # build (also the ARM64 code paths)
+      - name: Test
+        env:
+          # Screenshots of the UI tests, for reviewing the user interface
+          WELLE_TEST_SCREENSHOT_DIR: ${{ github.workspace }}\build\windows-${{ matrix.arch }}\ui-screenshots
+        run: >-
+            ctest --test-dir build\windows-${{ matrix.arch }}
+            --output-on-failure --parallel 4 --output-junit junit-ctest.xml
+
+      - name: Archive test results
+        if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: smoke-test-windows
-          path: smoke-test/
+          name: test-results-windows-${{ matrix.arch }}
+          path: build/windows-${{ matrix.arch }}/junit-ctest.xml
           if-no-files-found: ignore
 
-      - name: Archive artifacts (welle.io Windows installer)
-        id: upload_artifact
+      - name: Archive UI screenshots
+        if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: welle.io Windows installer
+          name: ui-screenshots-windows-${{ matrix.arch }}
+          path: build/windows-${{ matrix.arch }}/ui-screenshots
+          if-no-files-found: ignore
+
+      - name: Create installer
+        run: |
+            echo "*** Install welle.io, Qt, the libraries and the Visual C++ runtime ***"
+            cmake --install build\windows-${{ matrix.arch }} --prefix installer
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+
+            echo "*** Zadig ***"
+            Invoke-WebRequest -Uri $Env:ZADIG_URL -OutFile installer\zadig-2.9.exe
+            if ((Get-FileHash installer\zadig-2.9.exe -Algorithm SHA256).Hash -ne $Env:ZADIG_SHA256) {
+                echo "::error::Wrong SHA256 of $Env:ZADIG_URL"; exit 1
+            }
+
+            # The installer must work without a VC++ redistributable
+            echo "*** Check DLL dependencies ***"
+            & scripts\windows-check-dlls.ps1 installer ${{ matrix.arch }}
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+
+            echo "*** Run Inno Setup ***"
+            # Inno Setup 6 is part of both runner images
+            $iscc = (Get-Command ISCC -ErrorAction SilentlyContinue).Source
+            if (!$iscc) { $iscc = "${Env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+            if (!(Test-Path $iscc)) { choco install -y --no-progress innosetup }
+            $current_date = Get-Date -Format 'yyyyMMdd'
+            $git_hash = git rev-parse --short HEAD
+            $filename = "${current_date}_${git_hash}_Windows_welle-io-setup_${{ matrix.arch }}"
+            & $iscc /Oto_publish /F$filename /DGitHash=$git_hash /DArch=${{ matrix.arch }} /DSourceDir=installer windows_installer.iss
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Archive artifacts (welle.io Windows installer)
+        uses: actions/upload-artifact@v7
+        with:
+          name: welle.io Windows installer ${{ matrix.arch }}
           path: to_publish\*.exe
           if-no-files-found: error
 
+  # Installs the installer on a fresh runner (no Qt, vcpkg or Visual Studio
+  # environment) like a user: for the current user without admin rights, a
+  # smoke test (src/tests/smoke/smoke_test.py), uninstallation, and on x64
+  # the update of the last release.
+  package-test:
+    name: Installer test (${{ matrix.arch }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/actions
+            scripts
+            src/tests/smoke
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Download installer
+        uses: actions/download-artifact@v8
+        with:
+          name: welle.io Windows installer ${{ matrix.arch }}
+          path: setup
+
+      - name: Test data
+        id: test-data
+        uses: ./.github/actions/test-data
+        with:
+          token: ${{ secrets.WELLE_TEST_DATA_TOKEN }}
+          repository: ${{ vars.WELLE_TEST_DATA_REPO }}
+          clips: smoke
+
+      - name: Install for the current user
+        run: |
+            $installer = (Get-ChildItem setup\*.exe | Select-Object -First 1).FullName
+            $setup = Start-Process -FilePath $installer -Wait -PassThru `
+                -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/LOG=`"$Env:RUNNER_TEMP\install-user.log`""
+            if ($setup.ExitCode -ne 0) { Get-Content "$Env:RUNNER_TEMP\install-user.log"; exit 1 }
+
+            # Per-user installation without admin rights, nothing in Program Files
+            $dir = "$Env:LOCALAPPDATA\Programs\welle.io"
+            if (!(Test-Path "$dir\welle-io.exe")) {
+                Get-Content "$Env:RUNNER_TEMP\install-user.log"
+                echo "::error::welle-io.exe is not in $dir"; exit 1
+            }
+            if (Test-Path "$Env:ProgramFiles\welle.io") { echo "::error::Installed to Program Files"; exit 1 }
+            "WELLE_IO_DIR=$dir" >> $Env:GITHUB_ENV
+
+            & scripts\windows-check-dlls.ps1 $dir ${{ matrix.arch }}
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Smoke test (installed for the current user)
+        if: steps.test-data.outputs.available == 'true'
+        run: |
+            python src\tests\smoke\smoke_test.py --test-data test-data --welle-io "$Env:WELLE_IO_DIR\welle-io.exe" --work-dir smoke-test\current-user
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Uninstall
+        run: |
+            $dir = $Env:WELLE_IO_DIR
+            $uninstall = Start-Process -FilePath "$dir\unins000.exe" -Wait -PassThru `
+                -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+            if ($uninstall.ExitCode -ne 0) { echo "::error::Uninstaller failed"; exit 1 }
+            # The uninstaller continues in a copy of itself: wait for it
+            for ($i = 0; $i -lt 60 -and (Test-Path $dir); $i++) { Start-Sleep -Seconds 1 }
+            if (Test-Path $dir) {
+                Get-ChildItem -Recurse $dir | Select-Object -First 20 FullName
+                echo "::error::$dir is still there after the uninstallation"; exit 1
+            }
+
+      # Update of the last release (MinGW build with the VC++ 2010
+      # redistributable, installed for all users) to this build
+      - name: Update the last release
+        if: matrix.arch == 'x64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+            gh release download -R ${{ github.repository }} --pattern "*Windows*.exe" --dir old-release
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            $old = (Get-ChildItem old-release\*.exe | Select-Object -First 1).FullName
+            echo "Installing $old"
+            $setup = Start-Process -FilePath $old -Wait -PassThru `
+                -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=`"$Env:RUNNER_TEMP\install-old.log`""
+            if ($setup.ExitCode -ne 0) { Get-Content "$Env:RUNNER_TEMP\install-old.log"; exit 1 }
+            $dir = "$Env:ProgramFiles\welle.io"
+            if (!(Test-Path "$dir\welle-io.exe")) { echo "::error::The last release is not in $dir"; exit 1 }
+
+            $installer = (Get-ChildItem setup\*.exe | Select-Object -First 1).FullName
+            $setup = Start-Process -FilePath $installer -Wait -PassThru `
+                -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=`"$Env:RUNNER_TEMP\install-update.log`""
+            if ($setup.ExitCode -ne 0) { Get-Content "$Env:RUNNER_TEMP\install-update.log"; exit 1 }
+            if (Test-Path "$Env:LOCALAPPDATA\Programs\welle.io") {
+                echo "::error::The update was installed for the current user instead of updating $dir"; exit 1
+            }
+            foreach ($f in "vcredist_x64_2010.exe", "pthreadVC2.dll", "libstdc++-6.dll", "libgcc_s_seh-1.dll") {
+                if (Test-Path "$dir\$f") { echo "::error::$f of the last release is still in $dir"; exit 1 }
+            }
+            "WELLE_IO_DIR=$dir" >> $Env:GITHUB_ENV
+
+            & scripts\windows-check-dlls.ps1 $dir ${{ matrix.arch }}
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Smoke test (updated installation)
+        if: matrix.arch == 'x64' && steps.test-data.outputs.available == 'true'
+        run: |
+            python src\tests\smoke\smoke_test.py --test-data test-data --welle-io "$Env:WELLE_IO_DIR\welle-io.exe" --work-dir smoke-test\update
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Archive smoke test logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-test-windows-${{ matrix.arch }}
+          path: |
+            smoke-test/
+            ${{ runner.temp }}/install-*.log
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish (${{ matrix.arch }})
+    needs: package-test
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+
+    steps:
+      - name: Find installer artifact
+        id: artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+            $id = gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" `
+                --jq '.artifacts[] | select(.name == "welle.io Windows installer ${{ matrix.arch }}") | .id'
+            if (!$id) { echo "::error::Artifact not found"; exit 1 }
+            "id=$id" >> $Env:GITHUB_OUTPUT
+
       - name: Sign installer with self-signed certificate with SignPath
-        id: signing_installer
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
           organization-id: 'b7a507e8-ab76-445f-bfb5-05944bcbbee9'
           project-slug: 'welle.io'
           signing-policy-slug: 'test-signing'
-          github-artifact-id: '${{steps.upload_artifact.outputs.artifact-id}}'
+          github-artifact-id: '${{ steps.artifact.outputs.id }}'
           wait-for-completion: true
           output-artifact-directory: 'publish'
 
       - name: Archive artifacts (welle.io Windows installer signed)
-        id: upload_artifact_self_signed
         uses: actions/upload-artifact@v7
         with:
-          name: welle.io Windows installer self-signed
+          name: welle.io Windows installer ${{ matrix.arch }} self-signed
           path: publish\*.exe
           if-no-files-found: error
 
@@ -178,17 +400,14 @@ jobs:
           organization-id: 'b7a507e8-ab76-445f-bfb5-05944bcbbee9'
           project-slug: 'welle.io'
           signing-policy-slug: 'release-signing'
-          github-artifact-id: '${{steps.upload_artifact.outputs.artifact-id}}'
+          github-artifact-id: '${{ steps.artifact.outputs.id }}'
           wait-for-completion: true
           output-artifact-directory: 'publish_production'
 
-      - name: Archive artifacts (welle.io Windows installer signed)
-        id: upload_artifact_production_signed
+      - name: Archive artifacts (welle.io Windows installer production-signed)
         uses: actions/upload-artifact@v7
         if: always() && steps.production_signing_installer.outcome == 'success'
         with:
-          name: welle.io Windows installer production-signed
+          name: welle.io Windows installer ${{ matrix.arch }} production-signed
           path: publish_production\*.exe
           if-no-files-found: error
-
-
