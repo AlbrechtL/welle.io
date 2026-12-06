@@ -1,7 +1,7 @@
 <!--
 Thank you for your interest in contributing to welle.io, it's highly appreciated!
 
-Please send PRs only against the branch "next".
+Please send PRs against the branch "master".
 
 Describe your PR further using the template provided below.
 The more details the better, but please delete unsed sections!

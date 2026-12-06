@@ -164,6 +164,9 @@ Item {
                         required property var modelData
                         required property int index
                         objectName: "licenseChip." + index
+                        // Elided instead of sticking out on narrow windows
+                        // (wider fonts, e.g. Segoe UI on Windows)
+                        width: Math.min(implicitWidth, infoPage.width)
                         text: modelData.title
                         checked: infoPage.licenseIndex === index
                         onClicked: {

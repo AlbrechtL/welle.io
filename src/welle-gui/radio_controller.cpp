@@ -104,6 +104,11 @@ CRadioController::CRadioController(QVariantMap& commandLineOptions, QObject *par
     connect(&spiTimer, &QTimer::timeout, this, &CRadioController::spiTimerTimeout);
     spiTimer.start(3000);
 
+    // FIG 0/17 (programme type, language) can arrive after the service has
+    // started, and it can change while the service plays (#968)
+    connect(&serviceInfoTimer, &QTimer::timeout, this, &CRadioController::updateServiceInfo);
+    serviceInfoTimer.start(1000);
+
     // The AGC of the device changes the gain without telling it
     connect(&gainTimer, &QTimer::timeout, this, &CRadioController::gainTimerTimeout);
     gainTimer.start(500);
@@ -1140,11 +1145,7 @@ void CRadioController::stationTimerTimeout()
                         qDebug() << "Selecting service failed";
                     }
                     else {
-                        currentStationType = DABConstants::getProgramTypeName(s.programType);
-                        emit stationTypChanged();
-
-                        currentLanguageType = DABConstants::getLanguageName(s.language);
-                        emit languageTypeChanged();
+                        updateServiceInfo();
 
                         bitRate = subch.bitrate();
                         emit bitRateChanged(bitRate);
@@ -1160,6 +1161,29 @@ void CRadioController::stationTimerTimeout()
                 }
             }
         }
+    }
+}
+
+void CRadioController::updateServiceInfo()
+{
+    // Only for a service that has been started
+    if (!radioReceiver || currentService == 0 || stationTimer.isActive())
+        return;
+
+    const auto s = radioReceiver->getService(currentService);
+    if (s.serviceId == 0)
+        return;
+
+    const QString stationType = DABConstants::getProgramTypeName(s.programType);
+    if (stationType != currentStationType) {
+        currentStationType = stationType;
+        emit stationTypChanged();
+    }
+
+    const QString languageType = DABConstants::getLanguageName(s.language);
+    if (languageType != currentLanguageType) {
+        currentLanguageType = languageType;
+        emit languageTypeChanged();
     }
 }
 

@@ -1,0 +1,33 @@
+{
+  "$comment": "Libraries of the Windows build, built from source by vcpkg (docs/development/building.md). Not used on other systems. Generated with the help of an AI assistant (Claude Code).",
+  "name": "welle-io",
+  "version-string": "3.0-dev",
+  "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489",
+  "dependencies": [
+    {
+      "name": "fftw3",
+      "platform": "windows"
+    },
+    {
+      "name": "fftw3",
+      "features": [ "sse2", "avx" ],
+      "platform": "windows & x64"
+    },
+    {
+      "name": "faad2",
+      "platform": "windows"
+    },
+    {
+      "name": "mpg123",
+      "platform": "windows"
+    },
+    {
+      "name": "rtlsdr",
+      "platform": "windows"
+    },
+    {
+      "name": "airspy",
+      "platform": "windows"
+    }
+  ]
+}
