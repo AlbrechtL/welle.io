@@ -484,6 +484,7 @@ if(BUILD_WELLE_IO)
         src/welle-gui/i18n/ru_RU.ts
         src/welle-gui/i18n/nl_NL.ts
         src/welle-gui/i18n/es_ES.ts
+        src/welle-gui/i18n/tr_TR.ts
     )
     file(GLOB_RECURSE welle_io_translation_sources CONFIGURE_DEPENDS
         src/welle-gui/*.cpp src/welle-gui/*.h src/welle-gui/*.qml
