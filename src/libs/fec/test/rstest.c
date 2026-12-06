@@ -11,6 +11,12 @@
 #include <time.h>
 #include "fec.h"
 
+#if defined(_WIN32)
+/* No random()/srandom() on Windows */
+#define random rand
+#define srandom srand
+#endif
+
 
 struct etab {
   int symsize;
@@ -35,6 +41,7 @@ int exercise_char(struct etab *e);
 
 int main(){
   int i;
+  int failed = 0;
 
   srandom(time(NULL));
 
@@ -44,15 +51,17 @@ int main(){
     nn = (1<<Tab[i].symsize) - 1;
     kk = nn - Tab[i].nroots;
     printf("Testing (%d,%d) code...\n",nn,kk);
-		exercise_char(&Tab[i]);
+		if(exercise_char(&Tab[i]) != 0)
+		  failed = 1;
   }
-  exit(0);
+  exit(failed);
 }
 
 int exercise_char(struct etab *e){
   int nn = (1<<e->symsize) - 1;
-  unsigned char block[nn],tblock[nn];
-  int errlocs[nn],derrlocs[nn];
+  /* nn <= 255 (8-bit symbols); fixed size, MSVC has no VLAs */
+  unsigned char block[255],tblock[255];
+  int errlocs[255],derrlocs[255];
   int i;
   int errors;
   int derrors,kk;
@@ -78,13 +87,13 @@ int exercise_char(struct etab *e){
     /* Load block with random data and encode */
     for(i=0;i<kk;i++)
       block[i] = random() & nn;
-    memcpy(tblock,block,sizeof(block));
+    memcpy(tblock,block,nn);
     encode_rs_char(rs,block,&block[kk]);
 
     /* Make temp copy, seed with errors */
-    memcpy(tblock,block,sizeof(block));
-    memset(errlocs,0,sizeof(errlocs));
-    memset(derrlocs,0,sizeof(derrlocs));
+    memcpy(tblock,block,nn);
+    memset(errlocs,0,nn*sizeof(errlocs[0]));
+    memset(derrlocs,0,nn*sizeof(derrlocs[0]));
     erasures=0;
     for(i=0;i<errors;i++){
       do {
@@ -117,7 +126,7 @@ int exercise_char(struct etab *e){
 	decoder_errors++;
       }
     }
-    if(memcmp(tblock,block,sizeof(tblock)) != 0){
+    if(memcmp(tblock,block,nn) != 0){
       printf("(%d,%d) decoder uncorrected errors! output ^ input:",nn,kk);
       decoder_errors++;
       for(i=0;i<nn;i++)
@@ -127,5 +136,5 @@ int exercise_char(struct etab *e){
   }
 
   free_rs_char(rs);
-  return 0;
+  return decoder_errors;
 }

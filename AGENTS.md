@@ -11,7 +11,8 @@ welle.io is a DAB/DAB+ software defined radio: a decoder library
 * The working tree often contains the user's own uncommitted work. Don't
   revert, stash, reformat or commit it. If you are asked to commit, commit
   only your own files (`git add <files>`, not `git add -A`).
-* The development branch is **`next`**. `master` is the release branch.
+* The development branch is **`master`**; releases are tags (`vX.Y`).
+  There is no `next` branch any more.
 * Don't rewrite history that is already on `origin` (no force push).
 * Commit messages, if asked for: `type(scope): summary` (`feat(gui):`,
   `fix(backend):`, `test(gui):`, `docs:` …), English, body explains what
@@ -39,19 +40,25 @@ welle.io is a DAB/DAB+ software defined radio: a decoder library
 
 ```sh
 cmake -B build -DBUILD_TESTS=ON \
-      -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.0/gcc_64 \
+      -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.1/gcc_64 \
       -DWELLE_TEST_DATA_DIR=$PWD/../welle.io-test-data
 cmake --build build -j$(nproc)
 ```
 
-* `BUILD_WELLE_IO` (GUI) is on by default. Qt 6.8 or newer is required.
+* `BUILD_WELLE_IO` (GUI) is on by default. Qt 6.8 or newer is required,
+  including the Qt Linguist tools (`Qt6LinguistTools`, compiles the
+  translations). CMake is the only build system, there are no qmake files.
 * If a `builddir/` (flatpak-builder output) exists in the repository,
   configuring with the GUI hangs: qmlimportscanner follows
   `builddir/var/run -> /run`. Remove `builddir/` (ask first) or configure a
   copy without it.
-* New QML files must be added to `src/welle-gui/resources.qrc`; new QML
-  folders also to the wildcards in `src/welle-gui/welle-gui.pro` (used by
-  lupdate).
+* New QML files must be added to `src/welle-gui/resources.qrc`.
+* The versions of Qt and the third-party libraries are pinned in several
+  files (workflows, Flatpak manifest, vcpkg, docs). To check or upgrade them
+  use the skill `upgrade-dependencies` (`.claude/skills/upgrade-dependencies/`).
+* The welle.io version is also named in several files (`_current_version`,
+  `vcpkg.json`, installer, `linux.yml`, man pages). To change it use the
+  skill `bump-version` (`.claude/skills/bump-version/`).
 
 ## Website
 
@@ -66,7 +73,8 @@ python3 -m venv /tmp/mkdocs && /tmp/mkdocs/bin/pip install -r docs/requirements.
 * New pages must be added to `nav` in `mkdocs.yml`; `--strict` fails on
   broken links. Run it after every change in `docs/`.
 * `.github/workflows/pages.yml` publishes only from `master`. Don't add a
-  trigger for other branches: the website is tested on `next` first.
+  trigger for other branches: test the website locally (`mkdocs serve`) or
+  with a manual run on a branch, which only builds it.
 * Keep the URLs of the old website: `devices/*.md`, `faq.md`, `info.md`,
   `contact.md`, `impressum.md`, `datenschutzerklaerung.md`, `images/` and
   `download/` must not be renamed or moved (the Flathub metainfo uses
@@ -88,8 +96,10 @@ decoded audio into welle.io**, welle.io only contains the test code.
   with `scripts/prepare_test_data.py --unpack`.
 * The tests find the data with `WELLE_TEST_DATA_DIR` (environment variable or
   CMake cache variable). Without it the tests that need recordings skip.
-* GitHub Actions (`.github/workflows/tests.yml`) checks the repository out
-  with the secret `WELLE_TEST_DATA_TOKEN`.
+* GitHub Actions checks the repository out with the secret
+  `WELLE_TEST_DATA_TOKEN` (composite action `.github/actions/test-data`).
+  CI always uses the newest test data commit: limits in `manifest.json` must
+  be met by `master`, not only by a feature branch.
 * Useful clips: `odr_dabmod` (synthetic, DAB + DAB+, DLS, slides; the main
   clip of the UI tests), `uk_11d_2020` (real, with programme types),
   `au_syd_9a` (24 services).
@@ -136,6 +146,12 @@ CTest, details in `src/tests/README.md`.
   runs again.
 * Prove that a new test can fail (e.g. by breaking the code temporarily),
   then restore the code.
+* CI runs all tests on Linux (x86_64, arm64; GUI also with the software
+  renderer), macOS (arm64, Intel) and Windows (x64, ARM64) in the build job
+  of `linux.yml`, `macos.yml` and `windows.yml`, before packaging. A test
+  that can't work on a platform skips itself (`QSKIP` with the reason), the
+  workflows don't exclude tests. See "GitHub Actions" in
+  `src/tests/README.md`.
 * The package workflows install the packages and run
   `src/tests/smoke/smoke_test.py` with `welle-io --smoke-test` (CTest
   `gui.smoke_option` runs it with the build). See "Smoke tests of the
@@ -228,10 +244,16 @@ Structure and conventions: `src/welle-gui/QML/README.md`. In short:
 `src/welle-gui/i18n/*.ts`. After changing or moving texts:
 
 ```sh
-cd src/welle-gui
-PATH=$HOME/Qt/6.12.0/gcc_64/bin:$PATH lupdate-pro welle-gui.pro
-PATH=$HOME/Qt/6.12.0/gcc_64/bin:$PATH lrelease-pro welle-gui.pro
+cmake --build build --target update_translations   # lupdate
 ```
+
+The build compiles the `.ts` files into `.qm` files (lrelease) and embeds
+them as `:/i18n/<language>.qm` into welle-io and the GUI tests
+(`welle_add_translations()` in `CMakeLists.txt`); `.qm` files are not
+committed. lupdate scans a fixed file list (`welle_io_translation_sources`),
+the same on every platform, so texts of platform specific files (Android,
+V4L2) don't become obsolete. Qt 6.8 has no `QM_OUTPUT_DIRECTORY` for
+`qt_add_lrelease`; the `.ts` files use the `OUTPUT_LOCATION` property.
 
 `qsTr()` uses the file name as context, so moving a file moves its texts;
 lupdate's same-text heuristic keeps the translations. Combo box entries use
@@ -240,8 +262,6 @@ add them for new texts.
 
 ## Pitfalls seen in this code base
 
-* `.gitignore` ignores `ui_*.h` (uic output). New files with that name
-  pattern need an exception, otherwise they are silently not committed.
 * QTest installs its own message handler in `qExec()`; a handler installed
   before is replaced (the UI harness installs its QML warning collector when
   the UI starts).
@@ -254,11 +274,14 @@ add them for new texts.
 * `ChartView.theme` has no change signal.
 * Click only after animations (drawer, StackView) have finished:
   `waitForPage()`, wait for `position >= 1`.
-* GUI tests run with their own temporary `XDG_CONFIG_HOME` and
-  `XDG_DATA_HOME` (`gui_test_main.h`), so they neither read nor change the
-  settings and caches (e.g. station logos) of an installed welle.io. New
-  persistent data has to go below these directories (`QSettings`,
-  `QStandardPaths`).
+* GUI tests run with their own temporary settings and data folders
+  (`isolateUserData()` in `gui_test_main.h`), so they neither read nor change
+  the settings and caches (e.g. station logos) of an installed welle.io.
+  `XDG_*` only works on Linux: the tests use INI settings (`QSettings::setPath`)
+  everywhere and the `QStandardPaths` test mode on macOS and Windows. New
+  persistent data has to use `QSettings` or `QStandardPaths`.
+* Qt splits `QT_QPA_PLATFORM` options at `:`, so Windows paths with a drive
+  letter can't be passed there (offscreen `configfile`).
 * `QStandardPaths::AppDataLocation` is `~/.local/share/welle.io/welle.io`
   (organization and application name are both "welle.io"); the station
   logos are in its `logos/` folder.
