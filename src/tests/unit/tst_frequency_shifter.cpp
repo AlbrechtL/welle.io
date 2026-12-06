@@ -19,7 +19,8 @@
 
 // unit.frequency_shifter: the frequency shifter of the OFDM processor
 // (FrequencyShifter) against the table of 2 048 000 complex values it
-// replaced, which the OFDM processor used to index with a running phase.
+// replaced, which the OFDM processor used to index with a running phase, and
+// the block-wise update of the signal level next to it.
 
 #include <QtTest>
 
@@ -225,6 +226,83 @@ private slots:
         const float ref = std::arg(tone[0]);
         for (const DSPCOMPLEX& s : tone)
             QVERIFY(std::abs(std::remainder(std::arg(s) - ref, 2.0f * float(M_PI))) < 1e-2f);
+    }
+
+    // The signal level: the block-wise update against the per-sample
+    // running average it replaces (weight 1e-5 per sample, as in
+    // OFDMProcessor::getSample())
+    void signalLevelMatchesPerSampleAverage_data()
+    {
+        QTest::addColumn<int>("block");
+        for (int block : {1, 3, 4, 5, 255, 2048, 2552, 2656})
+            QTest::newRow(qPrintable(QString::number(block))) << block;
+    }
+
+    void signalLevelMatchesPerSampleAverage()
+    {
+        QFETCH(int, block);
+
+        // 0.5 s at level 0.3, then a jump to 1.2 (a retune or a gain step
+        // changes the level by a large factor), then 1 s of noise
+        std::mt19937 rng(6);
+        std::uniform_real_distribution<float> amp(0.5f, 1.5f);
+        std::vector<DSPCOMPLEX> signal;
+        for (int i = 0; i < INPUT_RATE / 2; i++)
+            signal.push_back(std::polar(0.3f * amp(rng), float(i)));
+        for (int i = 0; i < INPUT_RATE; i++)
+            signal.push_back(std::polar(1.2f * amp(rng), float(i)));
+
+        double perSample = 0;
+        float blockwise = 0;
+        double worst = 0;
+        for (size_t pos = 0; pos < signal.size();) {
+            const int n = int(std::min<size_t>(block, signal.size() - pos));
+            for (int i = 0; i < n; i++)
+                perSample = 0.00001 * (std::abs(signal[pos + i].real())
+                                       + std::abs(signal[pos + i].imag()))
+                            + (1 - 0.00001) * perSample;
+            blockwise = updateSignalLevel(blockwise, &signal[pos], n);
+            pos += n;
+            // The error is a fraction of what the level moved: the weights
+            // inside a block differ by up to 2.5 %, and the average has
+            // moved 100 * 1e-5 * block of the way after block samples
+            worst = std::max(worst, std::abs(blockwise - perSample) / std::max(perSample, 1e-3));
+        }
+        qInfo("block %d: largest relative difference to the per-sample average %.3f %%",
+              block, 100 * worst);
+        // The level is a threshold of the null symbol detection, 3 % is
+        // far below the margins (0.5 and 0.75 of the level)
+        QVERIFY2(worst < 0.03, qPrintable(QString::number(worst)));
+        QVERIFY(std::abs(blockwise - perSample) / perSample < 0.01);
+    }
+
+    // A constant signal keeps its level exactly, whatever the block size
+    void signalLevelOfConstantSignalIsExact()
+    {
+        const std::vector<DSPCOMPLEX> v(2552, DSPCOMPLEX(0.5f, -0.25f));
+        float level = 0.75f; // |0.5| + |-0.25|
+        for (int i = 0; i < 1000; i++)
+            level = updateSignalLevel(level, v.data(), int(v.size()));
+        QVERIFY(std::abs(level - 0.75f) < 1e-5f);
+        // no samples: unchanged
+        QCOMPARE(updateSignalLevel(0.4f, v.data(), 0), 0.4f);
+    }
+
+    // The sum of the SIMD loop, also for lengths that are not a multiple of 4
+    void signalLevelSumIsRight()
+    {
+        const std::vector<DSPCOMPLEX> v = unitNoise(41, 7);
+        for (int n : {1, 2, 3, 4, 5, 7, 8, 9, 41}) {
+            double sum = 0;
+            for (int i = 0; i < n; i++)
+                sum += std::abs(v[i].real()) + std::abs(v[i].imag());
+            // level 0 and one sample group: result = (1 - keep) * mean
+            const double keep = std::pow(1 - 0.00001, n);
+            const double expected = (1 - keep) * sum / n;
+            const float actual = updateSignalLevel(0.0f, v.data(), n);
+            QVERIFY2(std::abs(actual - expected) < 1e-9 + 1e-6 * expected,
+                     qPrintable(QString("n = %1: %2 instead of %3").arg(n).arg(actual).arg(expected)));
+        }
     }
 };
 

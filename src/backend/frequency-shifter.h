@@ -11,6 +11,10 @@
  * AArch64, SSE2 on x86-64, plain C++ elsewhere), each advanced by the fourth
  * power of the step.
  *
+ * updateSignalLevel() belongs to the same loop over the samples: it folds a
+ * block of shifted samples into the slow running average of the signal level
+ * (OFDMProcessor::sLevel) with the same SIMD instructions.
+ *
  * The phase continues across calls and across changes of the shift, like the
  * running table index it replaces. The single precision step has a rounding
  * error of at most a few 1e-8 rad per sample, which is a frequency error of
@@ -63,5 +67,14 @@ private:
     float stepIm[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     int32_t shiftHz = 0;
 };
+
+// The signal level is a running average of |I| + |Q| with a weight of 1e-5
+// per sample. Folds count samples into it at once: the old level decays with
+// the exact factor (1 - 1e-5)^count, the new samples enter with their mean,
+// so that a constant signal keeps its level exactly. Every sample of the
+// block gets the same weight instead of 1e-5 * (1 - 1e-5)^(samples after
+// it); the weights differ by at most 1 - (1 - 1e-5)^count, which is 2.5 % for
+// a block of 2552 samples (T_s of mode I).
+float updateSignalLevel(float level, const DSPCOMPLEX* samples, int32_t count);
 
 #endif

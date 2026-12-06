@@ -146,3 +146,38 @@ void FrequencyShifter::rotate(DSPCOMPLEX* samples, int32_t count)
     phasorRe = re * gain;
     phasorIm = im * gain;
 }
+
+// Sum of |re| + |im| of count samples
+static float sumAbs(const float* f, int32_t total)
+{
+    int32_t k = 0;
+    float sum = 0.0f;
+#if defined(WELLE_SHIFTER_NEON)
+    float32x4_t acc = vdupq_n_f32(0.0f);
+    for (; k + 4 <= total; k += 4)
+        acc = vaddq_f32(acc, vabsq_f32(vld1q_f32(f + k)));
+    sum = vaddvq_f32(acc);
+#elif defined(WELLE_SHIFTER_SSE2)
+    const __m128 absMask = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
+    __m128 acc = _mm_setzero_ps();
+    for (; k + 4 <= total; k += 4)
+        acc = _mm_add_ps(acc, _mm_and_ps(_mm_loadu_ps(f + k), absMask));
+    __m128 tmp = _mm_add_ps(acc, _mm_shuffle_ps(acc, acc, _MM_SHUFFLE(1, 0, 3, 2)));
+    tmp = _mm_add_ps(tmp, _mm_shuffle_ps(tmp, tmp, _MM_SHUFFLE(2, 3, 0, 1)));
+    sum = _mm_cvtss_f32(tmp);
+#endif
+    for (; k < total; k++)
+        sum += std::abs(f[k]);
+    return sum;
+}
+
+float updateSignalLevel(float level, const DSPCOMPLEX* samples, int32_t count)
+{
+    if (count <= 0)
+        return level;
+    const double weight = 0.00001;
+    const float sum = sumAbs(reinterpret_cast<const float*>(samples), 2 * count);
+    // keep = (1 - weight)^count, computed in double precision
+    const double keep = std::exp(count * std::log1p(-weight));
+    return float(keep * level + (1.0 - keep) * (double(sum) / count));
+}

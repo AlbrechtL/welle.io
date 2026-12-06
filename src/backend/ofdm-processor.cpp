@@ -197,8 +197,9 @@ void OFDMProcessor::getSamples(DSPCOMPLEX *v, int16_t n, int32_t phase)
     //  first: adjust frequency. We need Hz accuracy
     shifter.setShift(phase);
     shifter.rotate(v, n);
-    for (int16_t i = 0; i < n; i ++)
-        sLevel   = 0.00001 * l1_norm(v[i]) + (1 - 0.00001) * sLevel;
+    //  sLevel is a very slow (1e-5 per sample) running average of |I| + |Q|:
+    //  fold the whole block in at once, see updateSignalLevel()
+    sLevel = updateSignalLevel(sLevel, v, n);
 
     sampleCnt += n;
     if (sampleCnt > INPUT_RATE / N) {
