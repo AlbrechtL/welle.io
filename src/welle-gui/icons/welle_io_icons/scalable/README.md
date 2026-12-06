@@ -38,7 +38,6 @@ renamed to the icon names used in the QML code (`icon.name`):
 | previous | chevron_left |
 | radio | radio |
 | record | fiber_manual_record (filled) |
-| save | save |
 | scan | radar |
 | settings | settings |
 | speaker | volume_up |
