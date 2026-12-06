@@ -20,6 +20,7 @@
 
 #include <QtTest>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <thread>
 #include "input/rtl_tcp.h"
@@ -36,7 +37,8 @@ uint8_t sampleByte(uint64_t index) {
 }
 // A native loopback peer avoids Qt's blocking waitFor* functions, which are
 // documented to fail intermittently on Windows. Own handles until all workers
-// have joined, and interrupt blocking IO explicitly during cleanup.
+// have joined. Nonblocking send/recv loops check cancellation: shutdown alone
+// does not reliably release a blocked Windows send to an unread peer.
 struct NativeSocket {
     using Handle = decltype(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     Handle handle = INVALID_SOCKET;
@@ -45,6 +47,15 @@ struct NativeSocket {
     NativeSocket& operator=(const NativeSocket&) = delete;
     ~NativeSocket() { close(); }
     bool valid() const { return handle != INVALID_SOCKET; }
+    bool nonblocking() {
+#ifdef _WIN32
+        u_long enabled = 1;
+        return ::ioctlsocket(handle, FIONBIO, &enabled) == 0;
+#else
+        const int flags = ::fcntl(handle, F_GETFL, 0);
+        return flags >= 0 && ::fcntl(handle, F_SETFL, flags | O_NONBLOCK) == 0;
+#endif
+    }
     void shutdown() {
         if (!valid()) return;
 #ifdef _WIN32
@@ -89,11 +100,26 @@ struct Listener {
     }
 };
 
-bool sendAll(NativeSocket& socket, const void* data, size_t size) {
+bool retrySocketIO() {
+#ifdef _WIN32
+    const int error = ::WSAGetLastError();
+    return error == WSAEWOULDBLOCK || error == WSAEINTR;
+#else
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+}
+
+bool sendAll(NativeSocket& socket, const void* data, size_t size,
+             const std::atomic<bool>* running = nullptr) {
     const auto* bytes = static_cast<const char*>(data);
     size_t sent = 0;
     while (sent < size) {
+        if (running && !running->load()) return false;
         const auto count = ::send(socket.handle, bytes + sent, int(size - sent), MSG_NOSIGNAL);
+        if (count < 0 && retrySocketIO()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
         if (count <= 0) return false;
         sent += size_t(count);
     }
@@ -131,7 +157,7 @@ public:
                 peer.handle = accepted;
             }
             if (!running) return;
-            if (!peer.valid()) { failed = true; return; }
+            if (!peer.valid() || !peer.nonblocking()) { failed = true; return; }
 #ifdef SO_NOSIGPIPE
             int noSigpipe = 1;
             ::setsockopt(peer.handle, SOL_SOCKET, SO_NOSIGPIPE, &noSigpipe, sizeof(noSigpipe));
@@ -140,6 +166,10 @@ public:
                 char commands[256];
                 while (running) {
                     const auto count = ::recv(peer.handle, commands, sizeof(commands), 0);
+                    if (count < 0 && retrySocketIO()) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        continue;
+                    }
                     if (count <= 0) break;
                     commandsSeen = true;
                 }
@@ -147,9 +177,9 @@ public:
             // Deliberately split RTL0 metadata across writes.
             const char header[12] = {'R','T','L','0',0,0,0,5,0,0,0,29};
             if (withHeader) {
-                if (!sendAll(peer, header, 5)) return;
+                if (!sendAll(peer, header, 5, &running)) return;
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                if (!sendAll(peer, header + 5, 7)) return;
+                if (!sendAll(peer, header + 5, 7, &running)) return;
             }
             uint64_t sent = 0;
             const auto start = Clock::now();
@@ -161,7 +191,7 @@ public:
                     continue;
                 }
                 for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = sampleByte(sent + i);
-                if (!sendAll(peer, bytes.data(), bytes.size())) break;
+                if (!sendAll(peer, bytes.data(), bytes.size(), &running)) break;
                 sent += bytes.size();
                 std::this_thread::sleep_until(start + std::chrono::duration_cast<Clock::duration>(
                     std::chrono::duration<double>(sent / rate)));
