@@ -20,6 +20,7 @@
 
 #include <QtTest>
 #include <cstring>
+#include <initializer_list>
 #include "mot_manager.h"
 
 namespace {
@@ -52,27 +53,50 @@ private slots:
     void ucs2ContentName_data() {
         QTest::addColumn<QByteArray>("payload");
         QTest::addColumn<bool>("accepted");
-        QTest::newRow("incomplete-code-unit") << QByteArray(1, char(0x41)) << false;
-        for (const auto& row : std::vector<std::pair<const char*, char16_t>>{
-                 {"unaligned-ascii", u'A'}, {"unpaired-low-surrogate", 0xdc00},
-                 {"unpaired-high-surrogate", 0xd800}}) {
-            QByteArray payload(sizeof(char16_t), char(0));
-            std::memcpy(payload.data(), &row.second, sizeof(char16_t));
-            QTest::newRow(row.first) << payload << (row.second == u'A');
-        }
+        QTest::addColumn<QByteArray>("expected");
+        QTest::newRow("incomplete-code-unit")
+            << QByteArray(1, char(0x41)) << false << QByteArray();
+        const auto row = [](const char* label, std::initializer_list<char16_t> units,
+                            bool accepted, const QByteArray& expected = {}) {
+            QByteArray payload;
+            for (const auto unit : units)
+                payload.append(reinterpret_cast<const char*>(&unit), sizeof(unit));
+            QTest::newRow(label) << payload << accepted << expected;
+        };
+        row("unaligned-ascii", {u'A'}, true, "A");
+        row("unaligned-bmp", {0x20ac}, true, QByteArray::fromHex("e282ac"));
+        row("unpaired-low-surrogate", {0xdc00}, false);
+        row("last-low-surrogate", {0xdfff}, false);
+        row("unpaired-high-surrogate", {0xd800}, false);
+        row("last-high-surrogate", {0xdbff}, false);
+        row("low-after-ascii", {u'A', 0xdc00}, false);
+        row("low-before-ascii", {0xdc00, u'A'}, false);
+        row("high-before-ascii", {0xd800, u'A'}, false);
+        row("two-high-surrogates", {0xd800, 0xd800}, false);
+        row("reversed-pair", {0xdc00, 0xd800}, false);
+        row("valid-pair", {0xd83d, 0xde00}, true, QByteArray::fromHex("f09f9880"));
+        row("pair-between-ascii", {u'A', 0xd83d, 0xde00, u'B'}, true,
+            QByteArray::fromHex("41f09f988042"));
+        row("two-valid-pairs", {0xd83d, 0xde00, 0xd83d, 0xde00}, true,
+            QByteArray::fromHex("f09f9880f09f9880"));
+        row("low-after-pair", {0xd83d, 0xde00, 0xdc00}, false);
+        row("high-after-pair", {0xd83d, 0xde00, 0xd800}, false);
     }
     void ucs2ContentName() {
         QFETCH(QByteArray, payload);
         QFETCH(bool, accepted);
+        QFETCH(QByteArray, expected);
         QByteArray bytes;
         bytes.append(char(0xcc));
         bytes.append(char(payload.size() + 1));
         bytes.append(char(0x60));
         bytes.append(payload);
         MOT_FILE file;
-        std::string name;
+        file.content_name = "unchanged";
+        std::string name = "unchanged";
         QCOMPARE(parse(bytes, file, name), accepted);
-        if (accepted) QCOMPARE(name, std::string("A"));
+        QCOMPARE(name, accepted ? expected.toStdString() : std::string("unchanged"));
+        QCOMPARE(file.content_name, name);
     }
 
     void parameterBounds_data() {

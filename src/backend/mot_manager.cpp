@@ -188,13 +188,28 @@ bool ParseMOTHeaderExtension(const uint8_t* ext_data, size_t ext_len, MOT_FILE& 
             if ((CharacterSet)(data[offset] >> 4) == CharacterSet::UnicodeUcs2) {
                 if ((data_len - 1) % sizeof(char16_t) != 0)
                     return false;
-                if (data_len > 1) {
-                    char16_t last;
-                    memcpy(&last, data.data() + offset + data_len - sizeof(last), sizeof(last));
-                    // codecvt may silently stop before a trailing high surrogate.
-                    if (last >= 0xd800 && last <= 0xdbff)
+                // codecvt implementations differ on malformed surrogates:
+                // MSVC may accept a lone low surrogate, and a trailing high
+                // surrogate may be silently ignored. Validate every code unit
+                // before conversion, preserving support for valid pairs.
+                bool needs_low_surrogate = false;
+                for (size_t i = 1; i < data_len; i += sizeof(char16_t)) {
+                    char16_t unit;
+                    memcpy(&unit, data.data() + offset + i, sizeof(unit));
+                    if (needs_low_surrogate) {
+                        if (unit < 0xdc00 || unit > 0xdfff)
+                            return false;
+                        needs_low_surrogate = false;
+                    }
+                    else if (unit >= 0xd800 && unit <= 0xdbff) {
+                        needs_low_surrogate = true;
+                    }
+                    else if (unit >= 0xdc00 && unit <= 0xdfff) {
                         return false;
+                    }
                 }
+                if (needs_low_surrogate)
+                    return false;
             }
             try {
                 file.content_name = data_len == 1 ? std::string() :
