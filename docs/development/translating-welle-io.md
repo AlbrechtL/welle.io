@@ -1,32 +1,47 @@
 # Translating welle.io
 
-## Introduction
-To translate welle.io in your native language QT provides a set of tools. This description shows how to translate welle.io.  
+welle.io uses the translation tools of Qt (Qt Linguist). The texts of each
+language are in a `.ts` file in `src/welle-gui/i18n/` (e.g. `de_DE.ts`). The
+build compiles them into `.qm` files and embeds those into welle-io; the
+`.qm` files are not part of the repository.
 
-For more information about the translation process please visit the official QT documentation https://doc.qt.io/qt-5/linguist-overview.html.
+The Qt Linguist tools are part of every Qt installation from the Qt online
+installer. On Debian and Ubuntu they are in the packages `qt6-tools-dev` and
+`qt6-l10n-tools`. See [Building](building.md) for how to build welle.io.
 
-## How to
-1. Add your language in i18n format to file "welle.io.pro". In this example I show how to translate the app into "new_language"
-  ```
-TRANSLATIONS = i18n/de_DE.ts i18n/new_language.ts
-  ```
-2. Run "lupdate". If you use QT creator, read [this page](https://doc.qt.io/qtcreator/creator-editor-external.html) ,please.
-  ```
-Updating 'i18n/de_DE.ts'...
-    Found 142 source text(s) (0 new and 142 already existing)
-Updating 'i18n/new_language.ts'...
-    Found 142 source text(s) (142 new and 0 already existing)
-  ```
-3. Start "Qt Linguist" and load the file "i18n/new_language.ts"
-4. Choose the target language and start the translation
-5. Finish your translation
-6. Run "lrelease" to create a "i18n/new_language.qm" which contains all the translations usable by welle.io
-7. Add the QM-file to the resource file "resources.qrc"
-  ```
-<file>i18n/new_language.qm</file>
-  ```
-8. Compile welle.io and test the translation with the command line option "-L"  
-More command line information: [Usage](../user-guide/usage.md)
-9. Add both files "i18n/new_language.ts" and "i18n/new_language.qm" the the git repository
-10. Create a pull request to merge the new language into the main branch.
+More about the tools: [Qt Linguist Manual](https://doc.qt.io/qt-6/qtlinguist-index.html).
 
+## Improve an existing translation
+
+1. Update the `.ts` files with the current texts of the source code
+   (runs `lupdate`):
+
+    ```sh
+    cmake --build build --target update_translations
+    ```
+
+2. Open the `.ts` file of your language, e.g. `src/welle-gui/i18n/de_DE.ts`,
+   in Qt Linguist and translate the unfinished texts.
+3. Build welle.io again (`cmake --build build`) and start it. welle.io uses
+   the language of the system or the one chosen in *Settings → General →
+   Language*. To test another language without changing the settings, start
+   welle.io with a different locale, e.g. `LC_ALL=de_DE.UTF-8 build/welle-io`
+   on Linux.
+4. Commit the `.ts` file and create a pull request.
+
+## Add a new language
+
+The example adds the language `xx_YY`.
+
+1. Add `src/welle-gui/i18n/xx_YY.ts` to the list `welle_io_ts_files` in
+   `CMakeLists.txt`.
+2. Run the target `update_translations` as above. It creates the new file
+   `src/welle-gui/i18n/xx_YY.ts` with all texts.
+3. Add the language at the **end** of the language list in
+   `src/welle-gui/QML/settings/GeneralSettings.qml`, e.g.
+   `ListElement { label: "Name of the language"; langCode: "xx_YY" }`.
+   The setting saves the position in this list, so entries in the middle
+   would change the language of existing installations.
+4. Translate the texts in Qt Linguist, build and test as above.
+5. Commit `xx_YY.ts`, `CMakeLists.txt` and `GeneralSettings.qml` and create a
+   pull request.

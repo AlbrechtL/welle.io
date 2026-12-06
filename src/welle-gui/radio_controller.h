@@ -285,6 +285,7 @@ private:
     QTimer stationTimer;
     QTimer channelTimer;
     QTimer spiTimer;
+    QTimer serviceInfoTimer;
     QTimer gainTimer;
     QTimer recordTimer;
 
@@ -319,6 +320,7 @@ private slots:
     void gainTimerTimeout(void);
     void resetSpiState(void);
     void stationTimerTimeout(void);
+    void updateServiceInfo(void);
     void channelTimerTimeout(void);
     void nextChannel(bool isWait);
     void displayDateTime(const dab_date_time_t& dateTime);

@@ -18,18 +18,18 @@ typedef struct {
     DECISIONTYPE w[NUMSTATES/32];
 } decision_t;
 
-typedef union {
+typedef union alignas(16) {
     COMPUTETYPE t[NUMSTATES];
-} metric_t __attribute__ ((aligned (16)));
+} metric_t;
 
 /* State info for instance of Viterbi decoder
 */
 
 struct v {
     /* path metric buffer 1 */
-    __attribute__ ((aligned (16))) metric_t metrics1;
+    alignas(16) metric_t metrics1;
     /* path metric buffer 2 */
-    __attribute__ ((aligned (16))) metric_t metrics2;
+    alignas(16) metric_t metrics2;
     /* Pointers to path metrics, swapped on every bit */
     metric_t   *old_metrics,*new_metrics;
     decision_t *decisions;   /* decisions */
@@ -46,7 +46,7 @@ class Viterbi
 
     private:
         struct v    vp;
-        COMPUTETYPE Branchtab   [NUMSTATES / 2 * RATE] __attribute__ ((aligned (16)));
+        alignas(16) COMPUTETYPE Branchtab   [NUMSTATES / 2 * RATE];
         //  int parityb     (uint8_t);
         int parity(int x);
         void partab_init (void);

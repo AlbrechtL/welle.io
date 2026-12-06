@@ -9,6 +9,16 @@ Download the installer from the
 rtl-sdr stick, install its driver with Zadig, see
 [rtl-sdr](../devices/rtl_sdr.md#windows-set-up).
 
+The installer asks whether welle.io is installed for you only (no
+administrator rights needed, installed to `%LOCALAPPDATA%\Programs\welle.io`)
+or for all users of the computer (in `Program Files`, needs administrator
+rights). An existing installation is updated where it is. No Visual C++
+redistributable is needed.
+
+The development versions (nightly builds) have an installer for x64 PCs
+(`..._x64.exe`) and one for Windows on Arm (`..._arm64.exe`). The x64
+installer also runs on Windows on Arm, but slower.
+
 Windows 10 and older are not officially supported.
 
 ### Linux

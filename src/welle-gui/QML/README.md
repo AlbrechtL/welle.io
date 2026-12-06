@@ -41,9 +41,10 @@ Folders import each other with relative paths, e.g. `import "../controls"`.
 * **Translations**: `qsTr()` uses the file name as context. Combo box entries
   use `QT_TRANSLATE_NOOP("Settings", "...")` and `SettingComboBox`
   translates them, so they follow a language change. After moving or renaming
-  files, run `lupdate` (see `welle-gui.pro`).
-* New QML files are added to `resources.qrc` and, for a new folder, to the
-  wildcards in `welle-gui.pro`.
+  files, run the CMake target `update_translations` (lupdate, see
+  `docs/development/translating-welle-io.md`).
+* New QML files are added to `resources.qrc`. lupdate finds them by itself
+  (`welle_io_translation_sources` in `CMakeLists.txt`).
 
 ---
 
