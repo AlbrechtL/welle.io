@@ -35,6 +35,7 @@
 #include <cstddef>
 #include "ofdm-decoder.h"
 #include "phasetable.h"
+#include "soft-bits.h"
 #include "various/profiling.h"
 #include <iostream>
 
@@ -283,13 +284,8 @@ void OfdmDecoder::decodeDifferential()
      * carrier at 45 degrees gives 63, as before.
      */
     const DSPFLOAT meanNorm = sumNorm / params.K;
-    for (int16_t i = 0; i < params.K; i ++) {
-        const DSPCOMPLEX r1 = carrierDiffs[i];
-        const DSPFLOAT norm = l1_norm(r1) * meanNorm;
-        const DSPFLOAT scale = norm > 0 ? 127.0f / std::sqrt(norm) : 0;
-        ibits[i]            = std::max(-127.0f, std::min(127.0f, -real (r1) * scale));
-        ibits[params.K + i] = std::max(-127.0f, std::min(127.0f, -imag (r1) * scale));
-    }
+    scaleSoftBits(carrierDiffs.data(), params.K, meanNorm,
+                  ibits.data(), ibits.data() + params.K);
 }
 
 /**
