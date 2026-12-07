@@ -63,6 +63,11 @@ public:
     // Shift count samples in place
     void rotate(DSPCOMPLEX* samples, int32_t count);
 
+    // Shift count samples in place with the plain C++ loop, whatever rotate()
+    // uses on this target. Lets the tests run the scalar path on every build
+    // and compare it with the vector paths.
+    void rotateScalar(DSPCOMPLEX* samples, int32_t count);
+
 private:
     // Phasor of the last sample that was shifted, |phasor| is 1 (up to
     // rounding). Interleaved re, im like the samples.

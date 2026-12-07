@@ -192,6 +192,39 @@ private slots:
         }
     }
 
+    // rotateScalar() runs the plain C++ loop on every build, so targets that
+    // compile SSE2/NEON still test it. It must match the table and keep its
+    // magnitude at 1 over one long unbroken call: the Windows ARM64 CI ran
+    // only the scalar path and its phasor drifted to 0.99854 over 50 000
+    // samples, which no test on a vector path could see.
+    void scalarPathIsCheckedOnEveryBuild()
+    {
+        const size_t total = 50000;
+        const std::vector<DSPCOMPLEX> input = unitNoise(total, 10);
+
+        for (int32_t hz : {-250000, -12345, 0, 12345, 70000}) {
+            std::vector<DSPCOMPLEX> expected = input;
+            TableShifter table;
+            table.rotate(expected.data(), int(total), hz);
+
+            std::vector<DSPCOMPLEX> actual = input;
+            FrequencyShifter shifter;
+            shifter.setShift(hz);
+            shifter.rotateScalar(actual.data(), int(total));
+
+            double maxError = 0, maxMagnitude = 0;
+            for (size_t i = 0; i < total; i++) {
+                maxError = std::max(maxError, double(std::abs(actual[i] - expected[i])));
+                maxMagnitude = std::max(maxMagnitude,
+                                        double(std::abs(std::abs(actual[i]) - 1.0f)));
+            }
+            QVERIFY2(maxError < 5e-3, qPrintable(QString("%1 Hz: difference %2")
+                                                 .arg(hz).arg(maxError)));
+            QVERIFY2(maxMagnitude < 1e-4, qPrintable(QString("%1 Hz: magnitude error %2")
+                                                     .arg(hz).arg(maxMagnitude)));
+        }
+    }
+
     // reset() starts again at phase 0, like a new shifter and like
     // OFDMProcessor::restart() did with the running table index
     void resetStartsAtPhaseZero()

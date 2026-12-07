@@ -92,6 +92,33 @@ void FrequencyShifter::setShift(int32_t hz)
     shiftHz = hz;
 }
 
+// Pull the magnitude back to 1 (one Newton step of 1 / sqrt)
+static inline void normalizePhasor(float& re, float& im)
+{
+    const float gain = 1.5f - 0.5f * (re * re + im * im);
+    re *= gain;
+    im *= gain;
+}
+
+// The plain C++ loop: advance the phasor and multiply one sample at a time,
+// from index begin to count - 1. It is the tail of the vector loops and, on
+// targets without NEON or SSE2, the whole shift; rotateScalar() runs it as a
+// reference on every target.
+static void rotatePlain(float* iq, int32_t begin, int32_t count,
+                        float& re, float& im, float sr, float si)
+{
+    for (int32_t i = begin; i < count; i++) {
+        const float nr = re * sr - im * si;
+        im = re * si + im * sr;
+        re = nr;
+        const float x = iq[2 * i], y = iq[2 * i + 1];
+        iq[2 * i]     = x * re - y * im;
+        iq[2 * i + 1] = x * im + y * re;
+        if (((i + 1) & (normalizeInterval - 1)) == 0)
+            normalizePhasor(re, im);
+    }
+}
+
 void FrequencyShifter::rotate(DSPCOMPLEX* samples, int32_t count)
 {
     // std::complex<float> is layout compatible with float[2]
@@ -166,25 +193,23 @@ void FrequencyShifter::rotate(DSPCOMPLEX* samples, int32_t count)
     }
 #endif
 
-    for (; i < count; i++) {
-        const float nr = re * sr - im * si;
-        im = re * si + im * sr;
-        re = nr;
-        const float x = iq[2 * i], y = iq[2 * i + 1];
-        iq[2 * i]     = x * re - y * im;
-        iq[2 * i + 1] = x * im + y * re;
-        if (((i + 1) & (normalizeInterval - 1)) == 0) {
-            const float norm = 1.5f - 0.5f * (re * re + im * im);
-            re *= norm;
-            im *= norm;
-        }
-    }
+    rotatePlain(iq, i, count, re, im, sr, si);
 
     // Pull the magnitude back to 1 (one Newton step of 1 / sqrt), so that
     // rounding errors don't add up over minutes of samples
-    const float gain = 1.5f - 0.5f * (re * re + im * im);
-    phasorRe = re * gain;
-    phasorIm = im * gain;
+    normalizePhasor(re, im);
+    phasorRe = re;
+    phasorIm = im;
+}
+
+void FrequencyShifter::rotateScalar(DSPCOMPLEX* samples, int32_t count)
+{
+    float* iq = reinterpret_cast<float*>(samples);
+    float re = phasorRe, im = phasorIm;
+    rotatePlain(iq, 0, count, re, im, stepRe[0], stepIm[0]);
+    normalizePhasor(re, im);
+    phasorRe = re;
+    phasorIm = im;
 }
 
 // Sum of |re| + |im| of count samples
