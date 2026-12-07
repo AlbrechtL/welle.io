@@ -16,9 +16,15 @@
  * (OFDMProcessor::sLevel) with the same SIMD instructions.
  *
  * The phase continues across calls and across changes of the shift, like the
- * running table index it replaces. The single precision step has a rounding
- * error of at most a few 1e-8 rad per sample, which is a frequency error of
- * about 0.01 Hz, far below the resolution of the frequency correction.
+ * running table index it replaces. The phasor magnitude is pulled back to 1
+ * every 256 samples and at the end of every call, so it stays 1 however the
+ * samples are cut into calls. The single precision step has a rounding error
+ * of at most a few 1e-8 rad per sample, which is a frequency error of about
+ * 0.01 Hz, far below the resolution of the frequency correction. Because of
+ * it the phase still depends slightly on the cut: the scalar loop (calls of
+ * fewer than four samples, the tail of a call) advances by step, the vector
+ * loops by step^4, and the two round differently (up to about 1e-3 rad after
+ * 50 000 samples at 250 kHz).
  *
  ******************************************************************************
  *

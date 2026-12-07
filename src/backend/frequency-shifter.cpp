@@ -24,13 +24,23 @@
 
 #include "frequency-shifter.h"
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+// MSVC does not define __aarch64__ / __ARM_NEON, but it has the AArch64
+// NEON intrinsics on ARM64
+#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(_M_ARM64)
 #  include <arm_neon.h>
 #  define WELLE_SHIFTER_NEON 1
 #elif defined(__SSE2__) || (defined(_MSC_VER) && defined(_M_X64))
 #  include <emmintrin.h>
 #  define WELLE_SHIFTER_SSE2 1
 #endif
+
+// The phasor is pulled back to magnitude 1 every normalizeInterval samples,
+// not only at the end of a rotate() call: rounding errors in the step make
+// |phasor| drift by a few 1e-8 per sample, and without this the result would
+// depend on how the samples are cut into calls (about 1.5e-3 after 50 000
+// samples in one call on the scalar path). One Newton step per 256 samples
+// is negligible.
+static const int32_t normalizeInterval = 256;
 
 #if defined(WELLE_SHIFTER_SSE2)
 // Multiply two interleaved complex values by two phasors:
@@ -47,6 +57,18 @@ static inline __m128 cmul2(__m128 value, __m128 phasor)
             0, static_cast<int>(0x80000000u),
             0, static_cast<int>(0x80000000u)));
     return _mm_add_ps(_mm_mul_ps(value, pr), _mm_xor_ps(cross, sign));
+}
+
+// Pull the magnitudes of two interleaved phasors back to 1 (one Newton step
+// of 1 / sqrt): phasors = [re0, im0, re1, im1]
+static inline __m128 normalize2(__m128 phasors)
+{
+    const __m128 sq = _mm_mul_ps(phasors, phasors);
+    const __m128 mag2 = _mm_add_ps(
+            sq, _mm_shuffle_ps(sq, sq, _MM_SHUFFLE(2, 3, 0, 1)));
+    const __m128 gain = _mm_sub_ps(_mm_set1_ps(1.5f),
+                                   _mm_mul_ps(_mm_set1_ps(0.5f), mag2));
+    return _mm_mul_ps(phasors, gain);
 }
 #endif
 
@@ -105,6 +127,15 @@ void FrequencyShifter::rotate(DSPCOMPLEX* samples, int32_t count)
             const float32x4_t nr = vmlsq_f32(vmulq_f32(vr, vs4r), vi, vs4i);
             vi = vmlaq_f32(vmulq_f32(vr, vs4i), vi, vs4r);
             vr = nr;
+            if (((i + 4) & (normalizeInterval - 1)) == 0) {
+                const float32x4_t mag2 = vaddq_f32(vmulq_f32(vr, vr),
+                                                   vmulq_f32(vi, vi));
+                const float32x4_t gain = vsubq_f32(
+                        vdupq_n_f32(1.5f),
+                        vmulq_f32(vdupq_n_f32(0.5f), mag2));
+                vr = vmulq_f32(vr, gain);
+                vi = vmulq_f32(vi, gain);
+            }
         }
         // Lane 0 is the phasor of the next sample: step back by one
         const float a = vgetq_lane_f32(vr, 0), b = vgetq_lane_f32(vi, 0);
@@ -119,6 +150,10 @@ void FrequencyShifter::rotate(DSPCOMPLEX* samples, int32_t count)
             _mm_storeu_ps(iq + 2 * i + 4, cmul2(x1, p1));
             p0 = cmul2(p0, step4);
             p1 = cmul2(p1, step4);
+            if (((i + 4) & (normalizeInterval - 1)) == 0) {
+                p0 = normalize2(p0);
+                p1 = normalize2(p1);
+            }
         }
         // Lane 0 is the phasor of the next sample: step back by one
         const float a = _mm_cvtss_f32(p0);
@@ -138,6 +173,11 @@ void FrequencyShifter::rotate(DSPCOMPLEX* samples, int32_t count)
         const float x = iq[2 * i], y = iq[2 * i + 1];
         iq[2 * i]     = x * re - y * im;
         iq[2 * i + 1] = x * im + y * re;
+        if (((i + 1) & (normalizeInterval - 1)) == 0) {
+            const float norm = 1.5f - 0.5f * (re * re + im * im);
+            re *= norm;
+            im *= norm;
+        }
     }
 
     // Pull the magnitude back to 1 (one Newton step of 1 / sqrt), so that

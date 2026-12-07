@@ -163,7 +163,11 @@ private slots:
         QVERIFY2(worstDriftHz < 0.01, qPrintable(QString::number(worstDriftHz)));
     }
 
-    // The result does not depend on how the samples are cut into blocks
+    // The result hardly depends on how the samples are cut into blocks:
+    // rotate() pulls the phasor magnitude back to 1 every 256 samples, also
+    // within one long call. The phase of the scalar loop (step) and of the
+    // vector loops (step^4) differs slightly, about 1e-5 rad at -31337 Hz but
+    // up to 1e-3 rad at 250 kHz; matchesTable() covers that.
     void blockSizeDoesNotMatter()
     {
         const size_t total = 50000;
@@ -183,7 +187,7 @@ private slots:
             double maxError = 0;
             for (size_t i = 0; i < total; i++)
                 maxError = std::max(maxError, double(std::abs(cut[i] - whole[i])));
-            QVERIFY2(maxError < 1e-3, qPrintable(QString("block size %1: %2")
+            QVERIFY2(maxError < 1e-4, qPrintable(QString("block size %1: %2")
                                                  .arg(block).arg(maxError)));
         }
     }
