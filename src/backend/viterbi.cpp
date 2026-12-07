@@ -22,7 +22,9 @@
 #include    <stdlib.h>
 #include    "viterbi.h"
 #include    <cstring>
-#if (defined(__ARM_NEON) && defined(__aarch64__))
+// MSVC does not define __aarch64__ / __ARM_NEON, but it has the AArch64
+// NEON intrinsics on ARM64
+#if (defined(__ARM_NEON) && defined(__aarch64__)) || defined(_M_ARM64)
 #  include <arm_neon.h>
 #  define WELLE_HAVE_NEON 1
 #endif
