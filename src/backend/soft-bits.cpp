@@ -25,7 +25,9 @@
 
 #include "soft-bits.h"
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+// MSVC does not define __aarch64__ / __ARM_NEON, but it has the AArch64
+// NEON intrinsics on ARM64
+#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(_M_ARM64)
 #  include <arm_neon.h>
 #  define WELLE_SOFTBITS_NEON 1
 #endif
