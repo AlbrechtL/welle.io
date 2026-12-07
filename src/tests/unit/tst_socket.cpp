@@ -1,7 +1,7 @@
 /*
  * Socket ownership transfer regression tests.
- * This file is part of welle.io and was generated with the help of an AI
- * assistant (OpenAi Codex 6 Astra).
+ * This file is part of welle.io.
+ * This file was generated with the help of an AI assistant (OpenAI Codex).
  *
  * welle.io is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -19,9 +19,9 @@
  */
 
 #include <QtTest>
-#include <QTcpServer>
-#include <QTcpSocket>
-#include <memory>
+#include <limits>
+#include <iostream>
+#include <sstream>
 #include <utility>
 #include <vector>
 #ifdef Q_OS_LINUX
@@ -47,46 +47,51 @@ int descriptorCount()
 }
 #endif
 
-struct Connection {
-    QTcpServer server;
+// Use the same Socket listener API as tst_rtl_tcp, without Qt Network.
+// Blocking peer operations are bounded by the CTest TIMEOUT for this suite.
+struct Listener {
     Socket socket;
-    std::unique_ptr<QTcpSocket> peer;
+    int port = 0;
 
     bool open() {
-        if (!server.listen(QHostAddress::LocalHost, 0) ||
-            !socket.connect("127.0.0.1", server.serverPort(), 1)) {
-            return false;
+        for (port = 42334; port < 42434; ++port) {
+            if (socket.bind(port) && socket.listen()) return true;
+            socket.close();
         }
-        if (!server.hasPendingConnections() && !server.waitForNewConnection(1000)) {
-            return false;
-        }
-        peer.reset(server.nextPendingConnection());
-        server.close();
-        return peer != nullptr;
+        return false;
     }
 };
 
-bool disconnected(QTcpSocket& peer)
+struct Connection {
+    Socket socket;
+    Socket peer;
+
+    bool open() {
+        Listener server;
+        if (!server.open() || !socket.connect("127.0.0.1", server.port, 1))
+            return false;
+        peer = server.socket.accept();
+        return peer.valid();
+    }
+};
+
+bool disconnected(Socket& peer)
 {
-    return peer.state() == QAbstractSocket::UnconnectedState ||
-        peer.waitForDisconnected(1000);
+    char byte;
+    return peer.recv(&byte, 1, 0) == 0;
 }
 
-bool sendsData(Socket& socket, QTcpSocket& peer)
+bool sendsData(Socket& socket, Socket& peer)
 {
     const QByteArray message("move test");
-    if (socket.send(message.constData(), size_t(message.size()), MSG_NOSIGNAL) != message.size()) {
+    if (socket.send(message.constData(), size_t(message.size()), MSG_NOSIGNAL) != message.size())
         return false;
-    }
-    QByteArray received;
-    QElapsedTimer deadline;
-    deadline.start();
-    while (received.size() < message.size()) {
-        const int remaining = 1000 - int(deadline.elapsed());
-        if (remaining <= 0 || (peer.bytesAvailable() == 0 && !peer.waitForReadyRead(remaining))) {
-            return false;
-        }
-        received += peer.readAll();
+    QByteArray received(message.size(), '\0');
+    size_t have = 0;
+    while (have < size_t(message.size())) {
+        const auto n = peer.recv(received.data() + have, size_t(message.size()) - have, 0);
+        if (n <= 0) return false;
+        have += size_t(n);
     }
     return received == message;
 }
@@ -96,37 +101,56 @@ class TestSocket : public QObject {
     Q_OBJECT
 private slots:
     void refusedConnectionDoesNotLeak() {
+        Listener reserved;
+        QVERIFY(reserved.open());
+        const int port = reserved.port;
+        reserved.socket.close();
 #ifdef Q_OS_LINUX
-        QTcpServer reserved;
-        QVERIFY(reserved.listen(QHostAddress::LocalHost, 0));
-        const auto port = reserved.serverPort();
-        reserved.close();
         const int before = descriptorCount();
         QVERIFY(before >= 0);
+#endif
         for (int i = 0; i < 16; ++i) {
             Socket connection;
             QVERIFY(!connection.connect("127.0.0.1", port, 1));
             QVERIFY(!connection.valid());
         }
+#ifdef Q_OS_LINUX
         QCOMPARE(descriptorCount(), before);
-#else
-        QSKIP("Descriptor counting requires Linux procfs");
 #endif
+    }
+
+    void invalidTimeoutIsReported_data() {
+        QTest::addColumn<int>("timeout");
+        QTest::newRow("negative") << -1;
+        QTest::newRow("milliseconds-overflow") << std::numeric_limits<int>::max() / 1000 + 1;
+    }
+
+    void invalidTimeoutIsReported() {
+        QFETCH(int, timeout);
+        struct LogCapture {
+            std::ostringstream output;
+            std::streambuf* previous = std::clog.rdbuf(output.rdbuf());
+            ~LogCapture() { std::clog.rdbuf(previous); }
+        } log;
+        Socket connection;
+        QVERIFY(!connection.connect("127.0.0.1", 1, timeout));
+        QVERIFY(!connection.valid());
+        QVERIFY(log.output.str().find("Invalid connection timeout") != std::string::npos);
     }
 
     void connectingTwicePreservesOriginal() {
         Connection connection;
         QVERIFY(connection.open());
-        QTcpServer other;
-        QVERIFY(other.listen(QHostAddress::LocalHost, 0));
-        QVERIFY(!connection.socket.connect("127.0.0.1", other.serverPort(), 1));
-        QVERIFY(sendsData(connection.socket, *connection.peer));
+        Listener other;
+        QVERIFY(other.open());
+        QVERIFY(!connection.socket.connect("127.0.0.1", other.port, 1));
+        QVERIFY(sendsData(connection.socket, connection.peer));
     }
 
     void highDescriptorConnects() {
 #ifdef Q_OS_LINUX
-        QTcpServer server;
-        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        Listener server;
+        QVERIFY(server.open());
         struct Descriptors {
             std::vector<int> values;
             ~Descriptors() { for (int fd : values) ::close(fd); }
@@ -138,11 +162,10 @@ private slots:
             held.values.push_back(fd);
         } while (fd < FD_SETSIZE + 4);
         Socket connection;
-        QVERIFY(connection.connect("127.0.0.1", server.serverPort(), 1));
-        if (!server.hasPendingConnections()) QVERIFY(server.waitForNewConnection(1000));
-        std::unique_ptr<QTcpSocket> peer(server.nextPendingConnection());
-        QVERIFY(peer != nullptr);
-        QVERIFY(sendsData(connection, *peer));
+        QVERIFY(connection.connect("127.0.0.1", server.port, 1));
+        Socket peer = server.socket.accept();
+        QVERIFY(peer.valid());
+        QVERIFY(sendsData(connection, peer));
 #else
         QSKIP("POSIX descriptor range test");
 #endif
@@ -168,11 +191,11 @@ private slots:
         QCOMPARE(&result, &target.socket);
         QVERIFY(!source.socket.valid());
         QCOMPARE(target.socket.valid(), sourceValid);
-        if (targetValid) QVERIFY(disconnected(*target.peer));
+        if (targetValid) QVERIFY(disconnected(target.peer));
         if (sourceValid) {
-            QVERIFY(sendsData(target.socket, *source.peer));
+            QVERIFY(sendsData(target.socket, source.peer));
             target.socket.close();
-            QVERIFY(disconnected(*source.peer));
+            QVERIFY(disconnected(source.peer));
         }
     }
 
@@ -198,13 +221,13 @@ private slots:
         const int before = descriptorCount();
         QVERIFY(before >= 0);
         target.socket = std::move(source.socket);
-        // Measure before processing Qt events: the old peer still owns its
-        // descriptor. shutdown() disconnects it but leaks the replaced fd.
+        // The old peer still owns its descriptor. shutdown() alone disconnects
+        // it but leaks the replaced destination descriptor.
         const int after = descriptorCount();
         QVERIFY(after >= 0);
         QCOMPARE(after, before - 1);
-        QVERIFY(disconnected(*target.peer));
-        if (sourceValid) QVERIFY(sendsData(target.socket, *source.peer));
+        QVERIFY(disconnected(target.peer));
+        if (sourceValid) QVERIFY(sendsData(target.socket, source.peer));
 #else
         QSKIP("Descriptor counting requires Linux procfs");
 #endif
@@ -218,7 +241,7 @@ private slots:
         Socket& result = (connection.socket = std::move(alias));
         QCOMPARE(&result, &connection.socket);
         QCOMPARE(connection.socket.valid(), connected);
-        if (connected) QVERIFY(sendsData(connection.socket, *connection.peer));
+        if (connected) QVERIFY(sendsData(connection.socket, connection.peer));
     }
 
     void moveConstruction_data() { selfMove_data(); }
@@ -231,9 +254,9 @@ private slots:
             Socket moved(std::move(connection.socket));
             QVERIFY(!connection.socket.valid());
             QCOMPARE(moved.valid(), connected);
-            if (connected) QVERIFY(sendsData(moved, *connection.peer));
+            if (connected) QVERIFY(sendsData(moved, connection.peer));
         }
-        if (connected) QVERIFY(disconnected(*connection.peer));
+        if (connected) QVERIFY(disconnected(connection.peer));
     }
 };
 
