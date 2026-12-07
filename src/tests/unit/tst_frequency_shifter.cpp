@@ -25,6 +25,7 @@
 #include <QtTest>
 
 #include <cmath>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -68,6 +69,13 @@ std::vector<DSPCOMPLEX> unitNoise(size_t n, unsigned seed)
     return v;
 }
 
+// std::max(previous, NaN) keeps previous and would hide a broken SIMD lane.
+double checkedMagnitude(DSPCOMPLEX sample)
+{
+    const double magnitude = std::abs(sample);
+    return std::isfinite(magnitude) ? magnitude : std::numeric_limits<double>::infinity();
+}
+
 }
 
 class FrequencyShifterTests : public QObject {
@@ -107,7 +115,7 @@ private slots:
             pos += n;
         }
         for (size_t i = 0; i < total; i++)
-            maxError = std::max(maxError, double(std::abs(actual[i] - expected[i])));
+            maxError = std::max(maxError, checkedMagnitude(actual[i] - expected[i]));
         qInfo("%d Hz: largest difference to the table %.2e in %zu samples", hz, maxError, total);
         // Error of the step: well below 1e-7 rad per sample
         QVERIFY2(maxError < 5e-3, qPrintable(QString("difference %1").arg(maxError)));
@@ -135,19 +143,19 @@ private slots:
             for (size_t done = 0; done < perShift; done += block) {
                 a = input;
                 b = input;
-                table.rotate(a.data(), int(block), hz);
-                shifter.rotate(b.data(), int(block));
-                for (size_t i = 0; i < block; i++)
+                const size_t n = std::min(block, perShift - done);
+                table.rotate(a.data(), int(n), hz);
+                shifter.rotate(b.data(), int(n));
+                for (size_t i = 0; i < n; i++)
                     worstMagnitude = std::max(worstMagnitude,
-                                              double(std::abs(std::abs(b[i]) - 1.0f)));
-                // Phase error of the last sample of the block
-                last = std::arg(b[block - 1] * std::conj(a[block - 1]));
+                                              std::abs(checkedMagnitude(b[i]) - 1.0));
+                last = std::arg(b[n - 1] * std::conj(a[n - 1]));
                 if (done == 0)
-                    first = last;
+                    first = std::arg(b[0] * std::conj(a[0]));
             }
             // The phase error of the previous shift is carried over
             const double drift = last - first;
-            const double seconds = double(perShift - block) / INPUT_RATE;
+            const double seconds = double(perShift - 1) / INPUT_RATE;
             const double driftHz = std::abs(drift) / (2 * M_PI * seconds);
             worstDriftHz = std::max(worstDriftHz, driftHz);
             // The phase errors have to be continuous across the change
@@ -186,7 +194,7 @@ private slots:
                 other.rotate(cut.data() + pos, int(std::min<size_t>(block, total - pos)));
             double maxError = 0;
             for (size_t i = 0; i < total; i++)
-                maxError = std::max(maxError, double(std::abs(cut[i] - whole[i])));
+                maxError = std::max(maxError, checkedMagnitude(cut[i] - whole[i]));
             QVERIFY2(maxError < 1e-4, qPrintable(QString("block size %1: %2")
                                                  .arg(block).arg(maxError)));
         }
@@ -214,14 +222,33 @@ private slots:
 
             double maxError = 0, maxMagnitude = 0;
             for (size_t i = 0; i < total; i++) {
-                maxError = std::max(maxError, double(std::abs(actual[i] - expected[i])));
+                maxError = std::max(maxError, checkedMagnitude(actual[i] - expected[i]));
                 maxMagnitude = std::max(maxMagnitude,
-                                        double(std::abs(std::abs(actual[i]) - 1.0f)));
+                                        std::abs(checkedMagnitude(actual[i]) - 1.0));
             }
             QVERIFY2(maxError < 5e-3, qPrintable(QString("%1 Hz: difference %2")
                                                  .arg(hz).arg(maxError)));
             QVERIFY2(maxMagnitude < 1e-4, qPrintable(QString("%1 Hz: magnitude error %2")
                                                      .arg(hz).arg(maxMagnitude)));
+        }
+    }
+
+    // An empty input read must preserve the exact phase for the next sample.
+    void emptyBlockPreservesState()
+    {
+        for (int n = 1; n <= 16; ++n) {
+            std::vector<DSPCOMPLEX> prefix(n);
+            FrequencyShifter shifter;
+            shifter.setShift(12345);
+            shifter.rotate(prefix.data(), n);
+            FrequencyShifter withEmptyBlock = shifter;
+            withEmptyBlock.rotate(nullptr, 0);
+            withEmptyBlock.rotateScalar(nullptr, 0);
+
+            DSPCOMPLEX expected(1, 0), actual(1, 0);
+            shifter.rotate(&expected, 1);
+            withEmptyBlock.rotate(&actual, 1);
+            QVERIFY(actual == expected);
         }
     }
 
@@ -236,10 +263,13 @@ private slots:
         fresh.rotate(expected.data(), 1000);
 
         FrequencyShifter used;
-        used.setShift(-999);
+        used.setShift(4321);
         std::vector<DSPCOMPLEX> scratch = unitNoise(777, 5);
         used.rotate(scratch.data(), 777);
         used.reset();
+        scratch = input;
+        used.rotate(scratch.data(), int(scratch.size()));
+        QVERIFY(scratch == input);
         used.setShift(4321);
         std::vector<DSPCOMPLEX> actual = input;
         used.rotate(actual.data(), 1000);

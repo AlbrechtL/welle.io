@@ -21,6 +21,7 @@
 \******************************************************************************/
 
 #include <cmath>
+#include <cstddef>
 
 #include "frequency-shifter.h"
 
@@ -74,8 +75,7 @@ static inline __m128 normalize2(__m128 phasors)
 
 void FrequencyShifter::reset()
 {
-    phasorRe = 1.0f;
-    phasorIm = 0.0f;
+    *this = FrequencyShifter{};
 }
 
 void FrequencyShifter::setShift(int32_t hz)
@@ -104,10 +104,10 @@ static inline void normalizePhasor(float& re, float& im)
 // from index begin to count - 1. It is the tail of the vector loops and, on
 // targets without NEON or SSE2, the whole shift; rotateScalar() runs it as a
 // reference on every target.
-static void rotatePlain(float* iq, int32_t begin, int32_t count,
+static void rotatePlain(float* iq, std::size_t begin, std::size_t count,
                         float& re, float& im, float sr, float si)
 {
-    for (int32_t i = begin; i < count; i++) {
+    for (std::size_t i = begin; i < count; i++) {
         const float nr = re * sr - im * si;
         im = re * si + im * sr;
         re = nr;
@@ -119,14 +119,17 @@ static void rotatePlain(float* iq, int32_t begin, int32_t count,
     }
 }
 
-void FrequencyShifter::rotate(DSPCOMPLEX* samples, int32_t count)
+void FrequencyShifter::rotate(DSPCOMPLEX* samples, int32_t sampleCount)
 {
+    if (sampleCount <= 0)
+        return;
+    const std::size_t count = sampleCount;
     // std::complex<float> is layout compatible with float[2]
     float* iq = reinterpret_cast<float*>(samples);
     // (re, im) is the phasor of the previous sample
     float re = phasorRe, im = phasorIm;
     const float sr = stepRe[0], si = stepIm[0];
-    int32_t i = 0;
+    std::size_t i = 0;
 
 #if defined(WELLE_SHIFTER_NEON) || defined(WELLE_SHIFTER_SSE2)
     if (count >= 4) {
@@ -204,6 +207,8 @@ void FrequencyShifter::rotate(DSPCOMPLEX* samples, int32_t count)
 
 void FrequencyShifter::rotateScalar(DSPCOMPLEX* samples, int32_t count)
 {
+    if (count <= 0)
+        return;
     float* iq = reinterpret_cast<float*>(samples);
     float re = phasorRe, im = phasorIm;
     rotatePlain(iq, 0, count, re, im, stepRe[0], stepIm[0]);
@@ -213,9 +218,9 @@ void FrequencyShifter::rotateScalar(DSPCOMPLEX* samples, int32_t count)
 }
 
 // Sum of |re| + |im| of count samples
-static float sumAbs(const float* f, int32_t total)
+static float sumAbs(const float* f, std::size_t total)
 {
-    int32_t k = 0;
+    std::size_t k = 0;
     float sum = 0.0f;
 #if defined(WELLE_SHIFTER_NEON)
     float32x4_t acc = vdupq_n_f32(0.0f);
@@ -241,7 +246,8 @@ float updateSignalLevel(float level, const DSPCOMPLEX* samples, int32_t count)
     if (count <= 0)
         return level;
     const double weight = 0.00001;
-    const float sum = sumAbs(reinterpret_cast<const float*>(samples), 2 * count);
+    const float sum = sumAbs(reinterpret_cast<const float*>(samples),
+                             2 * static_cast<std::size_t>(count));
     // keep = (1 - weight)^count, computed in double precision
     const double keep = std::exp(count * std::log1p(-weight));
     return float(keep * level + (1.0 - keep) * (double(sum) / count));
