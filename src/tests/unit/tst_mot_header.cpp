@@ -19,7 +19,6 @@
  */
 
 #include <QtTest>
-#include <cstring>
 #include <initializer_list>
 #include "mot_manager.h"
 
