@@ -151,12 +151,22 @@ class RtlTcpTests : public QObject
 
 private slots:
     void initTestCase() { hideDebugOutput(); }
+    void dropsSamplesOfOldFrequency_data();
     void dropsSamplesOfOldFrequency();
     void reportsGainOfAgc();
 };
 
+void RtlTcpTests::dropsSamplesOfOldFrequency_data()
+{
+    QTest::addColumn<int>("bufferedMs");
+    QTest::newRow("first-samples") << 0;
+    QTest::newRow("buffered-50ms") << 50;
+    QTest::newRow("buffered-200ms") << 200;
+}
+
 void RtlTcpTests::dropsSamplesOfOldFrequency()
 {
+    QFETCH(int, bufferedMs);
     FakeRtlTcpServer server;
     QVERIFY2(server.start(), "No free port for the rtl_tcp server");
 
@@ -180,6 +190,10 @@ void RtlTcpTests::dropsSamplesOfOldFrequency()
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     QVERIFY2(oldSeen, "No samples received");
+
+    // Retune at different buffer levels while receive/copy threads remain
+    // active. Every case must discard all samples of the previous channel.
+    std::this_thread::sleep_for(std::chrono::milliseconds(bufferedMs));
 
     // Retune like CRadioController::setChannel()
     input.setFrequency(newFrequency);
