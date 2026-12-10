@@ -95,7 +95,8 @@ private:
 
     std::mutex mutex;
     // Serialize reset with all ring-buffer access and the complete transfer.
-    // Never held during socket IO/sleep; the generation cancels pending reads.
+    // Never held during socket IO, recording or sleep; the generation cancels
+    // pending reads after reset.
     std::mutex bufferTransferMutex;
     uint64_t bufferGeneration = 0;
     Socket sock;
