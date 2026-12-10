@@ -63,6 +63,7 @@ public:
     int getFrequency(void) const;
     bool restart(void);
     bool is_ok(void);
+    bool isConnected(void) const override { return connected; }
     int32_t getSamples(DSPCOMPLEX* V, int32_t size);
     std::vector<DSPCOMPLEX> getSpectrumSamples(int size);
     int32_t getSamplesToRead(void);
@@ -92,6 +93,10 @@ private:
     void joinThreads(void);
 
     std::mutex mutex;
+    // RingBuffer is SPSC, but reset() changes both indices. Serialize it
+    // with all sample-buffer access and with the complete network-to-output
+    // transfer, so a transfer cannot publish pre-reset samples afterwards.
+    std::mutex sampleMutex;
     Socket sock;
     std::thread receiveThread;
     std::atomic<bool> agcRunning{false};

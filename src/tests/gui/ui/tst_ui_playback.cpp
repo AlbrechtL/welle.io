@@ -32,6 +32,9 @@
 
 static const QString clipId = "odr_dabmod";
 
+// talkSPORT in uk_11d_2020, programme type "Sport"
+static const quint32 sidTalkSport = 0xc0c0;
+
 // The recording plays in real time, these timeouts leave enough margin
 static const int timeoutPlay = 10000;
 static const int timeoutDls = 15000;
@@ -445,17 +448,18 @@ void UiPlaybackTests::showsGenreOnTheRight()
     UiApp::settle();
     QVERIFY(scanStations());
 
-    QQuickItem* genre = nullptr;
-    for (const QJsonObject& service : app.services()) {
-        QVERIFY(app.click(stationRow(service["sid"].toInt())));
-        if (UiApp::waitFor([&] { return app.isVisible("nowPlaying.programmeType")
-                                        && !app.text("nowPlaying.audioMode").isEmpty(); }, 8000)) {
-            genre = app.item("nowPlaying.programmeType");
-            break;
-        }
-    }
-    if (!genre)
-        QSKIP("No service of the recording sends a programme type");
+    // Issue #968: the programme type (FIG 0/17) arrives after the audio has
+    // started. Start the recording again from its beginning and play at
+    // once: the audio starts after about 1.6 s, the programme type follows
+    // a moment later and has to be shown then, not only when the 10 s file
+    // starts over.
+    QVERIFY(app.restart());
+    app.resize(1200, 800);
+    QVERIFY(app.click(stationRow(sidTalkSport)));
+    QTRY_COMPARE_WITH_TIMEOUT(app.text("nowPlaying.programmeType"), QString("Sport"), 7000);
+    QTRY_VERIFY_WITH_TIMEOUT(!app.text("nowPlaying.audioMode").isEmpty(), timeoutPlay);
+    QVERIFY(app.isVisible("nowPlaying.programmeType"));
+    QQuickItem* genre = app.item("nowPlaying.programmeType");
 
     const QRectF station = sceneRect(app.item("stationCard"));
     const QRectF dabRect = sceneRect(app.item("nowPlaying.dabType"));

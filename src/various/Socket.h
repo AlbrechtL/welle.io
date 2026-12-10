@@ -39,6 +39,11 @@
     #include <winsock2.h>
     #include <ws2tcpip.h>
     #include <windows.h>
+    #if defined(_MSC_VER)
+        // MinGW has ssize_t, MSVC only SSIZE_T
+        #include <BaseTsd.h>
+        typedef SSIZE_T ssize_t;
+    #endif
 #else
     #include <sys/socket.h>
     #include <netinet/in.h>

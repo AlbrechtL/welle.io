@@ -20,7 +20,7 @@ option(BUILD_WELLE_CLI   "Build welle-cli"                       ON  )
 option(LIBWELLE_STATIC   "Build the welle library as static"     ON  )
 option(WITH_APP_BUNDLE   "Enable Application Bundle for macOS"   ON  )
 option(KISS_FFT          "KISS FFT instead of FFTW"              OFF )
-option(PROFILING         "Enable profiling (see README.md)"      OFF )
+option(PROFILING         "Enable profiling (see docs/development/building.md)" OFF )
 option(AIRSPY            "Compile with Airspy support"           ON )
 option(RTLSDR            "Compile with RTL-SDR support"          ON )
 option(SOAPYSDR          "Compile with SoapySDR support"         OFF )
@@ -29,8 +29,22 @@ option(FLAC              "Compile with flac support for streaming" OFF )
 option(FDK_AAC           "Use FDK-AAC instead of FAAD"           OFF )
 option(BUILD_TESTS       "Build automated tests (CTest)"         OFF )
 
-add_definitions(-Wall)
-add_definitions(-g)
+if(MSVC)
+    # Windows build with Visual Studio (docs/development/building.md):
+    # Standard C++ (also "and", "not" ...), UTF-8 sources, no warnings about
+    # implicit conversions (like GCC's -Wall), M_PI & co., no deprecation
+    # warnings for the POSIX names of the CRT (fdopen, strdup ...), no
+    # min/max macros of windows.h
+    set(CMAKE_C_STANDARD 11)
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/W3;/utf-8;/wd4244;/wd4267;/wd4305>"
+        "$<$<COMPILE_LANGUAGE:CXX>:/permissive-;/Zc:__cplusplus>")
+    # FFTW_DLL: import the data symbols of the FFTW DLL (fftwf_version)
+    add_compile_definitions(_USE_MATH_DEFINES NOMINMAX FFTW_DLL
+        _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+else()
+    add_definitions(-Wall)
+    add_definitions(-g)
+endif()
 
 if(MINGW)
     add_definitions(-municode)
@@ -62,6 +76,7 @@ endif()
 
 if(BUILD_WELLE_IO)
     find_package(Qt6 COMPONENTS Widgets Quick QuickControls2 Multimedia Charts Qml Svg REQUIRED)
+    find_package(Qt6 COMPONENTS LinguistTools REQUIRED) # translations (lupdate, lrelease)
     set(CMAKE_AUTOMOC ON)
     if(ANDROID AND Qt6Core_VERSION VERSION_LESS 6.8.0)
         # Woraround for QTBUG-106466
@@ -237,6 +252,8 @@ include_directories(
     ${KISS_INCLUDE_DIRS}
     ${AAC_INCLUDE_DIRS}
     ${LIBRTLSDR_INCLUDE_DIRS}
+    ${LIBAIRSPY_INCLUDE_DIR}
+    ${MPG123_INCLUDE_DIR}
     ${SoapySDR_INCLUDE_DIRS}
     ${FLACPP_INCLUDE_DIRS}
 )
@@ -272,7 +289,6 @@ set(backend_sources
     src/backend/uep-protection.cpp
     src/backend/viterbi.cpp
     src/various/Socket.cpp
-    src/various/Xtan2.cpp
     src/various/channels.cpp
     src/various/library_versions.cpp
     src/various/fft.cpp
@@ -296,6 +312,10 @@ set(welle_io_sources
     src/welle-gui/waterfallitem.cpp
 )
 
+if(BUILD_WELLE_IO AND NOT ANDROID)
+    # MPRIS. On Linux Qt6Gui already finds Qt6DBus, on Windows not.
+    find_package(Qt6 COMPONENTS DBus)
+endif()
 if(Qt6DBus_FOUND)
     list(APPEND welle_io_sources
         src/welle-gui/mpris/mpris.cpp
@@ -428,6 +448,9 @@ target_link_libraries(welle PRIVATE
       ${SoapySDR_LIBRARIES}
       ${MPG123_LIBRARIES}
 )
+if(WIN32)
+    target_link_libraries(welle PRIVATE ws2_32) # Winsock (rtl_tcp)
+endif()
 
 if (NOT LIBWELLE_STATIC)
 install(TARGETS welle
@@ -444,6 +467,55 @@ if(BUILD_WELLE_IO)
         qt_add_resources(welle_io_sources src/welle-gui/resources.qrc)
         qt_add_executable (${executableName} MANUAL_FINALIZATION ${welle_io_sources} ${EXTRA_MOCS})
     endif()
+
+    # Translations. "cmake --build build --target update_translations" runs
+    # lupdate and updates the .ts files, the build compiles them to .qm files
+    # (lrelease) and embeds them as :/i18n/<language>.qm. lupdate scans a
+    # fixed list of files, the same on every platform: with the sources of
+    # the targets, texts of files that are only built on some platforms
+    # (Android, V4L2, MPRIS) would become obsolete.
+    set(welle_io_ts_files
+        src/welle-gui/i18n/de_DE.ts
+        src/welle-gui/i18n/it_IT.ts
+        src/welle-gui/i18n/hu_HU.ts
+        src/welle-gui/i18n/nb_NO.ts
+        src/welle-gui/i18n/fr_FR.ts
+        src/welle-gui/i18n/pl_PL.ts
+        src/welle-gui/i18n/ru_RU.ts
+        src/welle-gui/i18n/nl_NL.ts
+        src/welle-gui/i18n/es_ES.ts
+        src/welle-gui/i18n/tr_TR.ts
+    )
+    file(GLOB_RECURSE welle_io_translation_sources CONFIGURE_DEPENDS
+        src/welle-gui/*.cpp src/welle-gui/*.h src/welle-gui/*.qml
+        src/input/*.cpp src/backend/*.cpp
+    )
+    qt_add_lupdate(
+        TS_FILES ${welle_io_ts_files}
+        SOURCES ${welle_io_translation_sources}
+        LUPDATE_TARGET update_translations
+        NO_GLOBAL_TARGET
+    )
+    # OUTPUT_LOCATION instead of QM_OUTPUT_DIRECTORY, which Qt 6.8 lacks
+    set(welle_io_qm_dir ${CMAKE_CURRENT_BINARY_DIR}/i18n)
+    set_source_files_properties(${welle_io_ts_files}
+        PROPERTIES OUTPUT_LOCATION ${welle_io_qm_dir})
+    qt_add_lrelease(
+        TS_FILES ${welle_io_ts_files}
+        QM_FILES_OUTPUT_VARIABLE welle_io_qm_files
+        LRELEASE_TARGET release_translations
+        NO_GLOBAL_TARGET
+    )
+
+    # Embeds the .qm files into a target (welle-io, the GUI tests)
+    function(welle_add_translations target)
+        qt_add_resources(${target} "welle_translations"
+            PREFIX "/i18n"
+            BASE ${welle_io_qm_dir}
+            FILES ${welle_io_qm_files})
+        add_dependencies(${target} release_translations)
+    endfunction()
+    welle_add_translations(${executableName})
 
     if(ANDROID)
         # Compute version code from CURRENT_VERSION value
@@ -525,6 +597,45 @@ if(BUILD_WELLE_IO)
         )
 
         INSTALL (TARGETS ${executableName} BUNDLE DESTINATION ${GUI_INSTALL_DIR})
+    elseif(WIN32)
+        # Icon and version of welle-io.exe, no console window
+        target_sources(${executableName} PRIVATE src/welle-gui/welle-io.rc)
+        set_target_properties(${executableName} PROPERTIES WIN32_EXECUTABLE TRUE)
+        # Qt writes PROJECT_VERSION into the manifest of welle-io.exe
+        # (qt_finalize_target). It must be numeric: with "3.0-dev" Windows
+        # refuses to start the program ("side-by-side configuration is
+        # incorrect").
+        string(REGEX MATCH "^[0-9]+(\\.[0-9]+)*" PROJECT_VERSION "${CURRENT_VERSION}")
+
+        # "cmake --install" creates the folder of the Windows installer
+        # (windows_installer.iss): welle-io.exe, the DLLs of vcpkg
+        # (X_VCPKG_APPLOCAL_DEPS_INSTALL, CMakePresets.json), Qt (windeployqt)
+        # and the Visual C++ runtime. The runtime DLLs are copied next to
+        # welle-io.exe, so no redistributable has to be installed.
+        if(TARGET Qt6::windeployqt)
+            set(WINDEPLOYQT_EXECUTABLE "$<TARGET_FILE:Qt6::windeployqt>")
+        else()
+            find_program(WINDEPLOYQT_EXECUTABLE windeployqt
+                HINTS "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_BINS}" REQUIRED)
+        endif()
+        INSTALL (TARGETS ${executableName} RUNTIME DESTINATION .)
+        INSTALL (CODE "execute_process(COMMAND \"${WINDEPLOYQT_EXECUTABLE}\"
+            --qmldir \"${CMAKE_CURRENT_SOURCE_DIR}/src/welle-gui/QML\"
+            --no-translations --no-compiler-runtime
+            \"\${CMAKE_INSTALL_PREFIX}/$<TARGET_FILE_NAME:${executableName}>\"
+            COMMAND_ERROR_IS_FATAL ANY)")
+        if(MSVC)
+            set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION .)
+            set(CMAKE_INSTALL_UCRT_LIBRARIES OFF) # part of Windows 10 and 11
+            set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+            include(InstallRequiredSystemLibraries)
+            # vcruntime140_1.dll exists only for x64, CMake also adds the
+            # x64 file to an ARM64 build
+            if(NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+                list(FILTER CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS EXCLUDE REGEX "vcruntime[0-9]+_1\\.dll$")
+            endif()
+            INSTALL (PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION .)
+        endif()
     elseif(NOT ANDROID AND NOT WIN32)
         INSTALL (TARGETS ${executableName} RUNTIME DESTINATION ${GUI_INSTALL_DIR})
         INSTALL (FILES src/welle-gui/doc/man/welle-io.1 DESTINATION ${CMAKE_INSTALL_MANDIR}/man1/)
