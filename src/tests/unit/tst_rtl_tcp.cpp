@@ -73,6 +73,9 @@ public:
             commandThread.join();
     }
 
+    // The server received the command for the new frequency
+    bool retuned() const { return retunedAt.load() != Clock::time_point(); }
+
     int port = 0;
     // Alternate the old value with its mirror around 128: a signal of about
     // -5 dBFS for the AGC, which measures the level without DC
@@ -148,12 +151,22 @@ class RtlTcpTests : public QObject
 
 private slots:
     void initTestCase() { hideDebugOutput(); }
+    void dropsSamplesOfOldFrequency_data();
     void dropsSamplesOfOldFrequency();
     void reportsGainOfAgc();
 };
 
+void RtlTcpTests::dropsSamplesOfOldFrequency_data()
+{
+    QTest::addColumn<int>("bufferedMs");
+    QTest::newRow("first-samples") << 0;
+    QTest::newRow("buffered-50ms") << 50;
+    QTest::newRow("buffered-200ms") << 200;
+}
+
 void RtlTcpTests::dropsSamplesOfOldFrequency()
 {
+    QFETCH(int, bufferedMs);
     FakeRtlTcpServer server;
     QVERIFY2(server.start(), "No free port for the rtl_tcp server");
 
@@ -178,23 +191,37 @@ void RtlTcpTests::dropsSamplesOfOldFrequency()
     }
     QVERIFY2(oldSeen, "No samples received");
 
+    // Retune at different buffer levels while receive/copy threads remain
+    // active. Every case must discard all samples of the previous channel.
+    std::this_thread::sleep_for(std::chrono::milliseconds(bufferedMs));
+
     // Retune like CRadioController::setChannel()
     input.setFrequency(newFrequency);
     input.reset();
 
+    // Read everything that arrives, like the receiver: a reader slower than
+    // the sample rate would fall behind the stream
     int64_t oldSamples = 0;
     int64_t newSamples = 0;
+    int64_t samples = 0;
     for (auto t = Clock::now(); newSamples < INPUT_RATE / 2 &&
             Clock::now() - t < std::chrono::seconds(5); ) {
-        const int32_t n = input.getSamples(buffer.data(), buffer.size());
-        for (int32_t i = 0; i < n; i++) {
-            oldSamples += buffer[i].real() == oldSample;
-            newSamples += buffer[i].real() == newSample;
+        int32_t n;
+        while ((n = input.getSamples(buffer.data(), buffer.size())) > 0) {
+            samples += n;
+            for (int32_t i = 0; i < n; i++) {
+                oldSamples += buffer[i].real() == oldSample;
+                newSamples += buffer[i].real() == newSample;
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 
-    QVERIFY2(newSamples >= INPUT_RATE / 2, "No samples of the new frequency");
+    QVERIFY2(newSamples >= INPUT_RATE / 2,
+             qPrintable(QString("Not enough samples of the new frequency: %1 of %2 read samples "
+                                "(%3 of the old frequency), the server %4 the retune command")
+                        .arg(newSamples).arg(samples).arg(oldSamples)
+                        .arg(server.retuned() ? "received" : "did not receive")));
     QVERIFY2(oldSamples == 0,
              qPrintable(QString("%1 ms of the old frequency after the retune")
                         .arg(1000.0 * oldSamples / INPUT_RATE)));

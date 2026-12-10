@@ -32,7 +32,7 @@
 
 #include <algorithm>
 #include <iostream>
-#include <sys/time.h>
+#include <chrono>
 
 #include "rtl_tcp.h"
 
@@ -45,11 +45,13 @@
 
 // commands are packed in 5 bytes, one "command byte"
 // and an integer parameter
+#pragma pack(push, 1)
 struct command
 {
     unsigned char cmd;
     unsigned int param;
-}__attribute__((packed));
+};
+#pragma pack(pop)
 
 enum rtlsdr_tuner {
     RTLSDR_TUNER_UNKNOWN = 0,
@@ -65,10 +67,8 @@ enum rtlsdr_tuner {
 
 static inline int64_t getMyTime(void)
 {
-    struct timeval tv;
-
-    gettimeofday(&tv, NULL);
-    return ((int64_t)tv.tv_sec * 1000000 + (int64_t)tv.tv_usec);
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 CRTL_TCP_Client::CRTL_TCP_Client(RadioControllerInterface& radioController) :
@@ -188,12 +188,14 @@ static int32_t read_convert_from_buffer(
 
 int32_t CRTL_TCP_Client::getSamples(DSPCOMPLEX *v, int32_t size)
 {
+    std::lock_guard<std::mutex> lock(sampleMutex);
     return read_convert_from_buffer(sampleBuffer, v, size);
 }
 
 std::vector<DSPCOMPLEX> CRTL_TCP_Client::getSpectrumSamples(int size)
 {
     std::vector<DSPCOMPLEX> buffer(size);
+    std::lock_guard<std::mutex> lock(sampleMutex);
     int sizeRead = read_convert_from_buffer(spectrumSampleBuffer, buffer.data(), size);
     if (sizeRead < size) {
         buffer.resize(sizeRead);
@@ -203,11 +205,13 @@ std::vector<DSPCOMPLEX> CRTL_TCP_Client::getSpectrumSamples(int size)
 
 int32_t CRTL_TCP_Client::getSamplesToRead(void)
 {
+    std::lock_guard<std::mutex> lock(sampleMutex);
     return sampleBuffer.GetRingBufferReadAvailable() / 2;
 }
 
 void CRTL_TCP_Client::reset(void)
 {
+    std::lock_guard<std::mutex> lock(sampleMutex);
     sampleBuffer.FlushRingBuffer();
     sampleNetworkBuffer.FlushRingBuffer();
     spectrumSampleBuffer.FlushRingBuffer();
@@ -227,6 +231,7 @@ void CRTL_TCP_Client::receiveData(void)
 
         if (ret == 0) {
             handleDisconnect();
+            return;
         }
         else if (ret == -1) {
 #if defined(_WIN32)
@@ -237,6 +242,7 @@ void CRTL_TCP_Client::receiveData(void)
             }
             else if (WSAGetLastError() == WSAECONNRESET || WSAGetLastError() == WSAEBADF) {
                 handleDisconnect();
+            return;
             }
             else {
                 std::wstring s;
@@ -252,6 +258,7 @@ void CRTL_TCP_Client::receiveData(void)
             }
             else if (errno == ECONNRESET || errno == EBADF) {
                 handleDisconnect();
+            return;
             }
             else {
                 std::string errstr = strerror(errno);
@@ -319,21 +326,24 @@ void CRTL_TCP_Client::receiveData(void)
     // After a retune the server still sends up to about 150 ms of the old
     // frequency. A much stronger previous channel would hide a weak one in
     // the channel scan.
-    const size_t skip = std::min(discardBytes.load(), buffer.size());
-    discardBytes -= skip;
-    sampleNetworkBuffer.putDataIntoBuffer(buffer.data() + skip, buffer.size() - skip);
+    {
+        std::lock_guard<std::mutex> lock(sampleMutex);
+        const size_t skip = std::min(discardBytes.load(), buffer.size());
+        discardBytes -= skip;
+        sampleNetworkBuffer.putDataIntoBuffer(buffer.data() + skip, buffer.size() - skip);
 
-    // First fill the complete buffer to avoid sound outtages if the stream data rate is not stable e.g. over WIFI
-    if(!firstFilledNetworkBuffer) {
-        float bufferFill = (float) sampleNetworkBuffer.GetRingBufferReadAvailable() / sampleNetworkBuffer.GetBufferSize() * 100;
+        // First fill the complete buffer to avoid sound outtages if the stream data rate is not stable e.g. over WIFI
+        if(!firstFilledNetworkBuffer) {
+            float bufferFill = (float) sampleNetworkBuffer.GetRingBufferReadAvailable() / sampleNetworkBuffer.GetBufferSize() * 100;
 
-        // Wait for 50% filled buffer
-        if(bufferFill >= 50)
-            firstFilledNetworkBuffer = true;
+            // Wait for 50% filled buffer
+            if(bufferFill >= 50)
+                firstFilledNetworkBuffer = true;
 
-        if((getMyTime() - oldTime_us > 100e3) || firstFilledNetworkBuffer) {
-            //std::clog << "RTL_TCP_CLIENT: Fill network buffer " << bufferFill << "%" << std::endl;
-            oldTime_us = getMyTime();
+            if((getMyTime() - oldTime_us > 100e3) || firstFilledNetworkBuffer) {
+                //std::clog << "RTL_TCP_CLIENT: Fill network buffer " << bufferFill << "%" << std::endl;
+                oldTime_us = getMyTime();
+            }
         }
     }
 
@@ -487,14 +497,35 @@ void CRTL_TCP_Client::receiveAndReconnect()
         }
 
         if (!connected) {
-            std::clog << "RTL_TCP_CLIENT: Try to connect to server " <<
-                serverAddress << ":" << serverPort << std::endl;
+            int attempt = 0;
+            const int maxAttempts = 5;
+            while (!connected && rtlsdrRunning && attempt < maxAttempts) {
+                attempt++;
+                std::clog << "RTL_TCP_CLIENT: Try to connect to server " <<
+                    serverAddress << ":" << serverPort;
+                if (maxAttempts > 1) {
+                    std::clog << " (attempt " << attempt << "/" << maxAttempts << ")";
+                }
+                std::clog << std::endl;
 
-            try {
-                connected = sock.connect(serverAddress, serverPort, 2);
-            }
-            catch(const std::runtime_error& e) {
-                std::clog << "RTL_TCP_CLIENT: " << e.what() << std::endl;
+                try {
+                    connected = sock.connect(serverAddress, serverPort, 2);
+                }
+                catch(const std::runtime_error& e) {
+                    std::clog << "RTL_TCP_CLIENT: " << e.what() << std::endl;
+                }
+
+                if (connected) {
+                    break;
+                }
+
+                if (attempt < maxAttempts && rtlsdrRunning) {
+                    lock.unlock();
+                    for (int s = 0; s < 10 && rtlsdrRunning; ++s) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    }
+                    lock.lock();
+                }
             }
 
             if (connected) {
@@ -541,7 +572,9 @@ void CRTL_TCP_Client::networkBufferCopy()
     std::vector<uint8_t> tempBuffer(NETWORK_BUFFER_READ_SAMPLES * 2);
 
     while (rtlsdrRunning) {
+        std::unique_lock<std::mutex> lock(sampleMutex);
         if(!firstFilledNetworkBuffer) {
+            lock.unlock();
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             nextStop_us = getMyTime();
             continue;
@@ -555,6 +588,7 @@ void CRTL_TCP_Client::networkBufferCopy()
             samples = samplesInBuffer;
 
         if(samples == 0) {
+            lock.unlock();
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             nextStop_us = getMyTime();
             continue;
@@ -566,7 +600,6 @@ void CRTL_TCP_Client::networkBufferCopy()
         // Write data to standard buffers
         sampleBuffer.putDataIntoBuffer(tempBuffer.data(), amount);
         spectrumSampleBuffer.putDataIntoBuffer(tempBuffer.data(), amount);
-        putIntoRecordBuffer(*tempBuffer.data(), amount);
 
         if(getMyTime() - oldTime_us > 500e3) { // 500 ms
 
@@ -575,7 +608,8 @@ void CRTL_TCP_Client::networkBufferCopy()
 
             oldTime_us = getMyTime();
         }
-
+        lock.unlock();
+        putIntoRecordBuffer(*tempBuffer.data(), amount);
 
         uint32_t period_us = samples / ((float) INPUT_RATE / 1e6);
         nextStop_us += period_us;
