@@ -604,7 +604,6 @@ void CRTL_TCP_Client::networkBufferCopy()
                 queuedBytes = sampleNetworkBuffer.GetRingBufferReadAvailable();
                 if (amount > 0) {
                     spectrumSampleBuffer.putDataIntoBuffer(tempBuffer.data(), amount);
-                    putIntoRecordBuffer(*tempBuffer.data(), amount);
                 }
             }
         }
@@ -620,6 +619,8 @@ void CRTL_TCP_Client::networkBufferCopy()
             nextCopy_us = getMyTime();
             continue;
         }
+        // Recording has its own lock; keep it outside the sample transfer.
+        putIntoRecordBuffer(*tempBuffer.data(), amount);
         const uint32_t period_us = (amount / 2) / ((float) INPUT_RATE / 1e6);
         nextCopy_us += period_us;
         std::this_thread::sleep_for(std::chrono::microseconds(nextCopy_us - getMyTime()));
