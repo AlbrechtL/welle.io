@@ -151,12 +151,22 @@ class RtlTcpTests : public QObject
 
 private slots:
     void initTestCase() { hideDebugOutput(); }
+    void dropsSamplesOfOldFrequency_data();
     void dropsSamplesOfOldFrequency();
     void reportsGainOfAgc();
 };
 
+void RtlTcpTests::dropsSamplesOfOldFrequency_data()
+{
+    QTest::addColumn<int>("bufferedMs");
+    QTest::newRow("first-samples") << 0;
+    QTest::newRow("buffered-50ms") << 50;
+    QTest::newRow("buffered-200ms") << 200;
+}
+
 void RtlTcpTests::dropsSamplesOfOldFrequency()
 {
+    QFETCH(int, bufferedMs);
     FakeRtlTcpServer server;
     QVERIFY2(server.start(), "No free port for the rtl_tcp server");
 
@@ -180,6 +190,10 @@ void RtlTcpTests::dropsSamplesOfOldFrequency()
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     QVERIFY2(oldSeen, "No samples received");
+
+    // Retune at different buffer levels while receive/copy threads remain
+    // active. Every case must discard all samples of the previous channel.
+    std::this_thread::sleep_for(std::chrono::milliseconds(bufferedMs));
 
     // Retune like CRadioController::setChannel()
     input.setFrequency(newFrequency);
@@ -253,9 +267,16 @@ void RtlTcpTests::reportsGainOfAgc()
         input.getSamples(buffer.data(), buffer.size());
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    const int index = input.getGainIndex();
-    QVERIFY2(index >= 0 && index < maxIndex, qPrintable(QString("Gain index %1").arg(index)));
-    QCOMPARE(input.getGain(), gains[index]);
+    // setGain publishes the index before sending the command and the dB
+    // value afterwards; the two getters are not an atomic snapshot. Stop
+    // further AGC decisions and allow an in-flight update to finish.
+    input.setAgc(false);
+    const auto reportsReducedGain = [&] {
+        const int index = input.getGainIndex();
+        return index >= 0 && index < maxIndex &&
+               qFuzzyCompare(input.getGain(), gains[index]);
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(reportsReducedGain(), 2000);
 }
 
 QTEST_GUILESS_MAIN(RtlTcpTests)
