@@ -42,6 +42,11 @@ target_link_libraries(tst_socket PRIVATE welle Qt6::Test)
 add_test(NAME unit.socket COMMAND tst_socket)
 set_tests_properties(unit.socket PROPERTIES LABELS unit TIMEOUT 30)
 
+add_executable(tst_dabaudio unit/tst_dabaudio.cpp)
+target_link_libraries(tst_dabaudio PRIVATE welle Qt6::Test)
+add_test(NAME unit.dabaudio COMMAND tst_dabaudio)
+set_tests_properties(unit.dabaudio PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(tst_rawfile unit/tst_rawfile.cpp)
 target_link_libraries(tst_rawfile PRIVATE welle_test_common Qt6::Test)
 add_test(NAME unit.rawfile COMMAND tst_rawfile)
