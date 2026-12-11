@@ -57,6 +57,12 @@ class Viterbi
                                          COMPUTETYPE *syms,
                                          int16_t nbits);
 
+#if (defined(__ARM_NEON) && defined(__aarch64__)) || defined(_M_ARM64)
+        void update_viterbi_blk_NEON( struct v *vp,
+                                      COMPUTETYPE *syms,
+                                      int16_t nbits);
+#endif
+
         void chainback_viterbi( struct v *vp,
                                 uint8_t *data, /* Decoded output data */
                                 int16_t nbits, /* Number of data bits */
