@@ -158,14 +158,19 @@ private slots:
 
 void RtlTcpTests::dropsSamplesOfOldFrequency_data()
 {
+    QTest::addColumn<bool>("scan");
     QTest::addColumn<int>("bufferedMs");
-    QTest::newRow("first-samples") << 0;
-    QTest::newRow("buffered-50ms") << 50;
-    QTest::newRow("buffered-200ms") << 200;
+    QTest::newRow("reset-first-samples") << false << 0;
+    QTest::newRow("reset-buffered-50ms") << false << 50;
+    QTest::newRow("reset-buffered-200ms") << false << 200;
+    QTest::newRow("scan-first-samples") << true << 0;
+    QTest::newRow("scan-buffered-50ms") << true << 50;
+    QTest::newRow("scan-buffered-200ms") << true << 200;
 }
 
 void RtlTcpTests::dropsSamplesOfOldFrequency()
 {
+    QFETCH(bool, scan);
     QFETCH(int, bufferedMs);
     FakeRtlTcpServer server;
     QVERIFY2(server.start(), "No free port for the rtl_tcp server");
@@ -197,10 +202,15 @@ void RtlTcpTests::dropsSamplesOfOldFrequency()
 
     // Retune like CRadioController::setChannel()
     input.setFrequency(newFrequency);
-    input.reset();
+    if (scan)
+        input.resetForScan();
+    else
+        input.reset();
 
     // Read everything that arrives, like the receiver: a reader slower than
     // the sample rate would fall behind the stream
+    const auto retuned = Clock::now();
+    auto firstNew = Clock::time_point();
     int64_t oldSamples = 0;
     int64_t newSamples = 0;
     int64_t samples = 0;
@@ -214,6 +224,8 @@ void RtlTcpTests::dropsSamplesOfOldFrequency()
                 newSamples += buffer[i].real() == newSample;
             }
         }
+        if (newSamples > 0 && firstNew == Clock::time_point())
+            firstNew = Clock::now();
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 
@@ -225,6 +237,13 @@ void RtlTcpTests::dropsSamplesOfOldFrequency()
     QVERIFY2(oldSamples == 0,
              qPrintable(QString("%1 ms of the old frequency after the retune")
                         .arg(1000.0 * oldSamples / INPUT_RATE)));
+
+    // 500 ms are discarded after the retune; reset() then waits about 1 s
+    // more for the network buffer, resetForScan() must not
+    const auto delay = std::chrono::duration_cast<std::chrono::milliseconds>(
+            firstNew - retuned).count();
+    if (scan)
+        QVERIFY2(delay < 1000, qPrintable(QString("First new sample after %1 ms").arg(delay)));
 }
 
 void RtlTcpTests::reportsGainOfAgc()

@@ -211,11 +211,18 @@ int32_t CRTL_TCP_Client::getSamplesToRead(void)
 
 void CRTL_TCP_Client::reset(void)
 {
+    resetForScan();
+    // Refill half the network buffer (about 1 s) before passing samples on
+    std::lock_guard<std::mutex> lock(sampleMutex);
+    firstFilledNetworkBuffer = false;
+}
+
+void CRTL_TCP_Client::resetForScan(void)
+{
     std::lock_guard<std::mutex> lock(sampleMutex);
     sampleBuffer.FlushRingBuffer();
     sampleNetworkBuffer.FlushRingBuffer();
     spectrumSampleBuffer.FlushRingBuffer();
-    firstFilledNetworkBuffer = false;
 }
 
 void CRTL_TCP_Client::receiveData(void)
