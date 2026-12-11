@@ -84,6 +84,7 @@ public:
     RadioControllerInterface& radioController;
 
 private:
+    friend class RtlTcpFlowTests;
     void stop(void);
     void agcTimer(void);
     void receiveData(void);
@@ -93,10 +94,11 @@ private:
     void joinThreads(void);
 
     std::mutex mutex;
-    // RingBuffer is SPSC, but reset() changes both indices. Serialize it
-    // with all sample-buffer access and with the complete network-to-output
-    // transfer, so a transfer cannot publish pre-reset samples afterwards.
-    std::mutex sampleMutex;
+    // Serialize reset with all ring-buffer access and the complete transfer.
+    // Never held during socket IO, recording or sleep; the generation cancels
+    // pending reads after reset.
+    std::mutex bufferTransferMutex;
+    uint64_t bufferGeneration = 0;
     Socket sock;
     std::thread receiveThread;
     std::atomic<bool> agcRunning{false};
@@ -124,8 +126,6 @@ private:
 
     bool firstData = true;
     bool firstFilledNetworkBuffer = false;
-    int64_t oldTime_us = 0;
-    int64_t nextStop_us = 0;
     dongle_info_t dongleInfo;
 
     // Gain values for the different tuners
