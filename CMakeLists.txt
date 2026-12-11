@@ -278,6 +278,7 @@ set(backend_sources
     src/backend/msc-handler.cpp
     src/backend/freq-interleaver.cpp
     src/backend/ofdm-decoder.cpp
+    src/backend/soft-bits.cpp
     src/backend/ofdm-processor.cpp
     src/backend/coarse-frequency.cpp
     src/backend/phasereference.cpp
