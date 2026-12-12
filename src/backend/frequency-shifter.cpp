@@ -2,6 +2,9 @@
  * Description:
  * Frequency shifter of the OFDM processor, see frequency-shifter.h.
  *
+ * This file was generated with the help of an AI assistant
+ * (Oh my Pi with DeepSeek V4.1 Flash).
+ *
  ******************************************************************************
  *
  * This program is free software; you can redistribute it and/or modify it under

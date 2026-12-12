@@ -1,5 +1,7 @@
 /*
  *    This file is part of the welle.io.
+ *    This file was generated with the help of an AI assistant
+ *    (Oh my Pi with DeepSeek V4.1 Flash).
  *
  *    welle.io is free software; you can redistribute it and/or modify
  *    it under the terms of the GNU General Public License as published by

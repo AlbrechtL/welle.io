@@ -26,6 +26,9 @@
  * loops by step^4, and the two round differently (up to about 1e-3 rad after
  * 50 000 samples at 250 kHz).
  *
+ * This file was generated with the help of an AI assistant
+ * (Oh my Pi with DeepSeek V4.1 Flash).
+ *
  ******************************************************************************
  *
  * This program is free software; you can redistribute it and/or modify it under
