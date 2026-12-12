@@ -280,6 +280,7 @@ set(backend_sources
     src/backend/ofdm-decoder.cpp
     src/backend/ofdm-processor.cpp
     src/backend/coarse-frequency.cpp
+    src/backend/frequency-shifter.cpp
     src/backend/phasereference.cpp
     src/backend/phasetable.cpp
     src/backend/tii-decoder.cpp
