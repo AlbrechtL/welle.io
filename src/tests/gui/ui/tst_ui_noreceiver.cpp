@@ -23,6 +23,7 @@
 // channel forever. The empty station list explains why and leads to the
 // receiver settings. Needs no recording and no hardware.
 
+#include <QAccessible>
 #include <QSignalSpy>
 
 #include "gui_test_main.h"
@@ -64,6 +65,9 @@ void UiNoReceiverTests::disablesScan()
     QVERIFY(app.isVisible("scanButton"));
     QVERIFY(!isEnabled("scanButton"));
     QVERIFY(app.isVisible("receiverSettingsButton"));
+    auto* receiverSettings = QAccessible::queryAccessibleInterface(app.item("receiverSettingsButton"));
+    QVERIFY(receiverSettings);
+    QCOMPARE(receiverSettings->text(QAccessible::Name), app.text("receiverSettingsButton"));
     QVERIFY(app.text("stationListEmptyText").contains("No receiver found"));
     UI_VERIFY_EMPTY(app.controlsWithoutAccessibleName(), "Controls without accessible name");
     app.screenshot("noreceiver-empty");
