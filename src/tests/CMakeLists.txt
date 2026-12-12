@@ -91,6 +91,10 @@ add_executable(tst_coarse_frequency unit/tst_coarse_frequency.cpp)
 target_link_libraries(tst_coarse_frequency PRIVATE welle_test_common Qt6::Test)
 add_test(NAME unit.coarse_frequency COMMAND tst_coarse_frequency)
 
+add_executable(tst_frequency_shifter unit/tst_frequency_shifter.cpp)
+target_link_libraries(tst_frequency_shifter PRIVATE welle_test_common Qt6::Test)
+add_test(NAME unit.frequency_shifter COMMAND tst_frequency_shifter)
+
 add_executable(tst_coherent_demod unit/tst_coherent_demod.cpp)
 target_link_libraries(tst_coherent_demod PRIVATE welle_test_common Qt6::Test)
 add_test(NAME unit.coherent_demod COMMAND tst_coherent_demod)
@@ -117,7 +121,7 @@ add_executable(rstest ${CMAKE_SOURCE_DIR}/src/libs/fec/test/rstest.c)
 target_link_libraries(rstest PRIVATE welle)
 add_test(NAME unit.reed_solomon COMMAND rstest)
 
-set_tests_properties(unit.rawfile unit.dabconstants unit.fib unit.mp2_scf_crc unit.spi unit.software_agc unit.rtl_tcp unit.rational_resampler unit.coarse_frequency unit.coherent_demod unit.reed_solomon PROPERTIES LABELS unit)
+set_tests_properties(unit.rawfile unit.dabconstants unit.fib unit.mp2_scf_crc unit.spi unit.software_agc unit.rtl_tcp unit.rational_resampler unit.coarse_frequency unit.frequency_shifter unit.coherent_demod unit.reed_solomon PROPERTIES LABELS unit)
 
 # Recordings of the welle.io-test-data repository. Every clip of its
 # manifest becomes one test, backend.recording.<clip id>, which runs

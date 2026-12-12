@@ -40,6 +40,7 @@
 #include <vector>
 #include "phasereference.h"
 #include "coarse-frequency.h"
+#include "frequency-shifter.h"
 #include "ofdm-decoder.h"
 #include "tii-decoder.h"
 #include "virtual_input.h"
@@ -90,9 +91,7 @@ class OFDMProcessor
         int32_t T_F;
         int32_t coarseSyncCounter = 0;
 
-        std::vector<DSPCOMPLEX> oscillatorTable;
-
-        int32_t localPhase = 0;
+        FrequencyShifter shifter;
 
         float sLevel = 0;
         int32_t sampleCnt = 0;
