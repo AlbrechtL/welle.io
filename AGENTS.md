@@ -4,6 +4,127 @@ welle.io is a DAB/DAB+ software defined radio: a decoder library
 (`src/backend`, `src/libs`), the Qt 6 / QML desktop application `welle-io`
 (`src/welle-gui`) and the command line tool `welle-cli`. See `README.md`.
 
+## Who the programs are for (personas)
+
+Use these personas to judge whether a request fits, before writing code.
+They come from the issues, pull requests and docs up to 2026-12
+(`#<n>` = GitHub issue or PR). If a request fits no persona or matches a
+declined idea below, tell the maintainer, name the persona or the issue,
+and then do what the maintainer decides. Don't refuse on your own.
+
+### welle-io (GUI): "an easy to use DAB software radio"
+
+Goal from `docs/info.md`: the radio for everyday listening. The standard
+mode belongs to the listener, technical things go into expert mode.
+
+1. **Listener (main persona).** Desktop or laptop with Windows 11, Linux
+   (Flatpak) or macOS and a cheap rtl-sdr stick. Knows nothing about DAB
+   and doesn't use a terminal. Wants to install, scan, play, keep
+   favourites, see logos, DLS and slides, and use volume, media keys and
+   MPRIS. Problems in the issues are drivers (Zadig), "no stations found"
+   (antenna, gain), audio dropouts and packages. For this persona the
+   defaults must work, no setting may be required, and errors must say
+   what to do. A feature in the standard mode must be useful to most
+   listeners ("99 % use the default sound card", #22).
+2. **DIY and kiosk radio builder.** Raspberry Pi 2 or newer with the 7"
+   display (800 x 480, touch, full screen), sometimes a car PC. Wants a
+   radio without keyboard: big touch targets, no scrolling at 800 x 480,
+   low CPU load, the last station starting by itself, and recovery after
+   a replug or suspend (#404). The OS is their job: no cursor hiding
+   (#184), no buttons that run OS commands (#903), no audio device
+   selection (#22, #116, #613).
+3. **Reception enthusiast (expert mode).** Radio hobbyist and DX-er who
+   tunes the antenna, compares SDRs and looks for weak or distant
+   ensembles. Uses the spectrum, constellation, impulse response, null
+   symbol/TII, service details, gain, coherent demodulator, RAW I/Q
+   recorder and the device settings (Airspy, SoapySDR, rtl_tcp, V4L2).
+   Wants more measurements (TII #949 and #282, technical data #210,
+   MER/BER #878). This belongs in expert mode and must not slow down or
+   clutter the standard mode.
+4. **Tester and analyst (minor).** Plays RAW files and uses `--dump-file`
+   (XPADxpert) and `--smoke-test`. Supported through command line options
+   and expert mode, not through new standard-mode UI.
+
+Declined or not planned for the GUI:
+
+* Audio recording or a record button (#36, #653, #916): "welle.io is a
+  radio listen program". Alternatives are `--dump-file`, a virtual sound
+  card and the RAW I/Q recorder in expert mode.
+* Exporting DLS or station data, song logs, channel lists (#866, #666,
+  #667). Point to welle-cli (`/mux.json`) instead.
+* Use cases for very few users: GPS logging and coverage maps (#38),
+  OS command buttons (#903). These are a job for scripts.
+* Other broadcast systems: FM (#122), HD Radio (#340), DVB (#192). They
+  were closed without any work being done. L-band was removed (#929).
+* Old platforms: Windows 7 (#354, #867), Qt older than 6.8 (#855), old
+  distributions (#505). Android is unmaintained (see Rules).
+
+### welle-cli: headless receiver and DAB monitoring
+
+"The aim for welle-cli is monitoring for DAB broadcasters" (#712, #926).
+It runs without Qt and has its own maintainer (mpbraendli, also of the web
+interface). It shares only the backend with welle-io.
+
+1. **Ensemble monitor (main persona).** Broadcast engineers, network
+   operators and the Opendigitalradio community. welle-cli runs 24/7
+   under systemd on a Raspberry Pi or a server, mostly in carousel mode
+   (`-C`, `-P`). They read `/mux.json` from scripts and monitoring
+   systems (e.g. DAB+ Monitor, #911) and watch SNR, FIC/RS/AAC errors,
+   TII, impulse response and spectrum. Requests: stability over days
+   (#911, #913, #915, #843, #919), a cheap status/sync endpoint (#905,
+   #911), MER/BER (#878), announcements (#788). For this persona
+   robustness comes before features: bounded memory, threads and sockets,
+   HTTP that never blocks, and JSON fields that are only added, never
+   renamed or removed.
+2. **Home streaming integrator.** A Raspberry Pi with an rtl-sdr as a
+   DAB-to-LAN gateway for VLC, Kodi, MPD, enigma2, moOde, Lyrion or Sonos
+   (#616, #807). Uses `/mp3/<SId>`, `/flac/`, m3u playlists (#659, #885),
+   tuning by URL (#559, #740) and by service id (#663, #862), and DLS
+   metadata (#602). Supported as far as the HTTP API reaches. A
+   TVHeadend-like server for several ensembles (#712) is a different aim.
+3. **Command line user.** Plays to ALSA (`-c`, `-p`), dumps (`-D`), reads
+   I/Q files, schedules with cron (#844), reads the DAB time with curl
+   and jq (#393, #654). Wants options, help text and exit codes that are
+   correct and work without a terminal.
+
+Not in welle-cli:
+
+* **A new direction becomes a separate program** in this repository that
+  uses the backend (`radio-controller.h`, the library from #858). Examples
+  are an ensemble recorder or archive (#657), a PPP-RTK extractor (#854)
+  and a headless player with a display (welle-pi, #966). Such features
+  don't go into welle-cli, so that it isn't broken.
+* Large mixed changes (#926, #970): split them into small, separately
+  reviewable steps. The web UI, the inputs and the backend are separate
+  changes.
+* Remote control of welle-cli from the welle-io app (#306), and I/Q input
+  from a sound card (#607, the bandwidth is too small).
+* ETI input (#199, #926): "not interesting for most GUI users". For
+  welle-cli it is possible only as a small, separate change.
+
+### Other people who are affected
+
+* **SDR owners**: native drivers are welcome as pull requests (#872),
+  otherwise use SoapySDR. Remote SDRs: rtl_tcp yes; SoapyRemote (#603)
+  and SpyServer (#683) are open.
+* **Packagers** (Flathub, Debian, Fedora, MacPorts, Homebrew, FreeBSD):
+  stable CMake options, reproducible builds (#678), no new required
+  dependencies without need, metainfo (#720, #888).
+* **Translators**: see "Translations".
+
+### Checklist for a request
+
+1. Which program and which persona does it serve? If none, ask.
+2. welle-io: does it help the listener without making the standard mode
+   harder? Technical things go into expert mode. A niche use case gets
+   declined, or goes to welle-cli or a script.
+3. welle-cli: does it serve monitoring or integration through the
+   command line or HTTP, and does it keep long-running stability? A new
+   direction becomes a separate program.
+4. Backend: does it help both programs, without breaking the other one?
+5. Was it declined before (lists above)? Then name the issue before you
+   start.
+
 ## Rules
 
 * **Never commit or push** unless the user explicitly asks for it. Leave the
