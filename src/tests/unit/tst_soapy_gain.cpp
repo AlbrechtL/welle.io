@@ -31,6 +31,8 @@ namespace {
 SoapySDR::Range nextRange{0, 30, 10};
 bool failRangeQuery = false;
 int liveDevices = 0;
+std::string driverFault;
+std::atomic<int> streamActivations{0};
 
 class MessageController : public NullRadioController {
 public:
@@ -44,32 +46,42 @@ public:
 };
 
 // A test device records the commands from the actual CSoapySdr methods.
-// Restart tests use a timeout-only stream; no physical device is opened.
+// Stream startup tests use a timeout-only stream; no physical device is opened.
 class GainDevice : public SoapySDR::Device {
 public:
     GainDevice() { ++liveDevices; }
     ~GainDevice() override { --liveDevices; }
+
+    double gain = 0;
+    int writes = 0;
+    SoapySDR::Range range = nextRange;
+    std::atomic<bool> activated{false};
+    double gainAtActivation = -1;
+
     void setMasterClockRate(double) override {}
     double getMasterClockRate() const override { return INPUT_RATE * 16; }
     void setSampleRate(int, size_t, double) override {}
     double getSampleRate(int, size_t) const override { return INPUT_RATE; }
-    void setGainMode(int, size_t, bool) override {}
+    void setGainMode(int, size_t, bool) override {
+        if (driverFault == "mode") throw std::runtime_error("Test gain-mode failure");
+    }
     SoapySDR::Stream* setupStream(int, const std::string&,
         const std::vector<size_t>&, const SoapySDR::Kwargs&) override {
         return reinterpret_cast<SoapySDR::Stream*>(this);
     }
     size_t getStreamMTU(SoapySDR::Stream*) const override { return 16; }
-    int activateStream(SoapySDR::Stream*, int, long long, size_t) override { return 0; }
+    int activateStream(SoapySDR::Stream*, int, long long, size_t) override {
+        ++streamActivations;
+        gainAtActivation = gain;
+        activated = true;
+        return 0;
+    }
     int readStream(SoapySDR::Stream*, void* const*, size_t, int&,
         long long&, long) override {
         QThread::msleep(1);
         return SOAPY_SDR_TIMEOUT;
     }
     void closeStream(SoapySDR::Stream*) override {}
-
-    double gain = 0;
-    int writes = 0;
-    SoapySDR::Range range = nextRange;
 
     SoapySDR::Range getGainRange(const int, const size_t) const override {
         if (failRangeQuery) throw std::runtime_error("Test driver range failure");
@@ -79,12 +91,15 @@ public:
     double getGain(const int direction, const size_t channel) const override {
         if (direction != SOAPY_SDR_RX || channel != 0)
             throw std::runtime_error("Unexpected gain channel");
+        if (driverFault == "read") throw std::runtime_error("Test gain read failure");
         return gain;
     }
 
     void setGain(const int direction, const size_t channel, const double value) override {
         if (direction != SOAPY_SDR_RX || channel != 0)
             throw std::runtime_error("Unexpected gain channel");
+        if (driverFault == "write") throw std::runtime_error("Test gain write failure");
+        if (driverFault == "write-out-of-range") throw std::out_of_range("Test driver range failure");
         gain = value;
         ++writes;
     }
@@ -120,6 +135,8 @@ private slots:
     void cleanup() {
         nextRange = SoapySDR::Range(0, 30, 10);
         failRangeQuery = false;
+        driverFault.clear();
+        streamActivations = 0;
         QCOMPARE(liveDevices, 0);
     }
 
@@ -179,6 +196,47 @@ private slots:
         input.decreaseGain();
         input.increaseGain();
         QVERIFY(input.m_device == nullptr);
+    }
+
+    void gainBeforeOpen_data() {
+        QTest::addColumn<bool>("explicitArgs");
+        QTest::addColumn<int>("index");
+        QTest::addColumn<bool>("automatic");
+        QTest::addColumn<double>("expected");
+        for (bool args : {false, true}) {
+            const QByteArray prefix = args ? "explicit-" : "default-";
+            QTest::newRow((prefix+"no-request").constData()) << args << -1 << false << 0.0;
+            QTest::newRow((prefix+"middle").constData()) << args << 2 << false << 20.0;
+            QTest::newRow((prefix+"maximum").constData()) << args << 3 << false << 30.0;
+            QTest::newRow((prefix+"minimum").constData()) << args << 0 << false << 0.0;
+            QTest::newRow((prefix+"invalid").constData()) << args << 99 << false << 0.0;
+            QTest::newRow((prefix+"automatic").constData()) << args << 2 << true << 0.0;
+        }
+    }
+
+    void gainBeforeOpen() {
+        QFETCH(bool, explicitArgs);
+        QFETCH(int, index);
+        QFETCH(bool, automatic);
+        QFETCH(double, expected);
+        NullRadioController controller;
+        CSoapySdr input(controller);
+        if (index >= 0)
+            input.setGain(index); // Same ordering as the real CLI.
+        input.setAgc(automatic);
+        if (explicitArgs)
+            input.setDeviceParam(DeviceParam::SoapySDRDriverArgs, "driver=welle_test_gain");
+        else
+            QVERIFY(input.restart());
+        for (int run = 0; run < 2; ++run) {
+            auto* device = dynamic_cast<GainDevice*>(input.m_device);
+            QVERIFY(device != nullptr);
+            QTRY_VERIFY_WITH_TIMEOUT(device->activated.load(), 2000);
+            QCOMPARE(device->gainAtActivation, expected);
+            QCOMPARE(device->writes, !automatic && index >= 0 && index < 4 ? 1 : 0);
+            input.stop();
+            if (run == 0) QVERIFY(input.restart());
+        }
     }
 
     void range_data() {
@@ -360,6 +418,87 @@ private slots:
         QVERIFY(input.m_gains.empty());
         QCOMPARE(liveDevices, 0);
         QCOMPARE(controller.errors, 1);
+    }
+
+    void gainAfterOpen() {
+        NullRadioController controller;
+        CSoapySdr input(controller);
+        input.setGain(1); // An older request must not overwrite the runtime change.
+        QVERIFY(input.restart());
+        auto* device = dynamic_cast<GainDevice*>(input.m_device);
+        QVERIFY(device != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(device->activated.load(), 2000);
+        QCOMPARE(device->gainAtActivation, 10.0);
+        QCOMPARE(input.setGain(2), 20.0f);
+        for (int run = 0; run < 2; ++run) {
+            input.stop();
+            QVERIFY(input.restart());
+            // unmake() destroyed the old object; reacquire the new device.
+            device = dynamic_cast<GainDevice*>(input.m_device);
+            QVERIFY(device != nullptr);
+            QTRY_VERIFY_WITH_TIMEOUT(device->activated.load(), 2000);
+            QCOMPARE(device->gainAtActivation, 20.0);
+        }
+    }
+
+    void startupGainFailure_data() {
+        QTest::addColumn<QString>("fault");
+        for (const char* fault : {"mode", "write", "write-out-of-range", "read"})
+            QTest::newRow(fault) << QString(fault);
+    }
+    void startupGainFailure() {
+        QFETCH(QString, fault);
+        MessageController controller;
+        CSoapySdr input(controller);
+        input.setGain(2);
+        driverFault = fault.toStdString();
+        QVERIFY(!input.restart());
+        QVERIFY(!input.is_ok());
+        QVERIFY(input.m_device == nullptr);
+        QVERIFY(!input.m_thread.joinable());
+        QVERIFY(input.m_gains.empty());
+        QCOMPARE(liveDevices, 0);
+        QCOMPARE(streamActivations.load(), 0);
+        QCOMPARE(controller.errors, 1);
+        QCOMPARE(controller.message,
+                 std::string("The SoapySDR device could not apply its gain settings."));
+        // A transient device error must not prevent a later successful retry.
+        driverFault.clear();
+        QVERIFY(input.restart());
+        auto* device = dynamic_cast<GainDevice*>(input.m_device);
+        QVERIFY(device != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(device->activated.load(), 2000);
+        QCOMPARE(device->gainAtActivation, 20.0);
+        QCOMPARE(streamActivations.load(), 1);
+        input.stop();
+        QCOMPARE(liveDevices, 0);
+    }
+
+    void shorterGainTableClearsRequest() {
+        NullRadioController controller;
+        CSoapySdr input(controller);
+        input.setGain(3);
+        QVERIFY(input.restart());
+        auto* device = dynamic_cast<GainDevice*>(input.m_device);
+        QVERIFY(device != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(device->activated.load(), 2000);
+        QCOMPARE(device->gainAtActivation, 30.0);
+        input.stop();
+        nextRange = SoapySDR::Range(0, 10, 10);
+        QVERIFY(input.restart());
+        device = dynamic_cast<GainDevice*>(input.m_device);
+        QVERIFY(device != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(device->activated.load(), 2000);
+        QCOMPARE(device->writes, 0);
+        QCOMPARE(input.m_requestedGain, -1);
+        input.stop();
+        nextRange = SoapySDR::Range(0, 30, 10);
+        QVERIFY(input.restart());
+        device = dynamic_cast<GainDevice*>(input.m_device);
+        QVERIFY(device != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(device->activated.load(), 2000);
+        QCOMPARE(device->gainAtActivation, 0.0);
+        QCOMPARE(device->writes, 0);
     }
 
 };

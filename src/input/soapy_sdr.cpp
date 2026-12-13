@@ -172,8 +172,32 @@ bool CSoapySdr::restart()
         return false;
     }
 
-    const bool automatic = false;
-    m_device->setGainMode(SOAPY_SDR_RX, 0, automatic);
+    try {
+        const bool automatic = false;
+        m_device->setGainMode(SOAPY_SDR_RX, 0, automatic);
+        if (m_requestedGain >= 0 && !m_sw_agc) {
+            // Validate the stored index before calling the driver. Its own
+            // out_of_range exception must be treated as a startup failure.
+            if (static_cast<size_t>(m_requestedGain) < m_gains.size()) {
+                m_device->setGain(SOAPY_SDR_RX, 0, m_gains.at(m_requestedGain));
+                std::clog << "Soapy gain is " <<
+                    m_device->getGain(SOAPY_SDR_RX, 0) << std::endl;
+            }
+            else {
+                std::clog << "Soapy gain " << m_requestedGain << " is out of range" << std::endl;
+                m_requestedGain = -1;
+            }
+        }
+    }
+    catch (const std::exception& e) {
+        std::clog << "SoapySDR gain setup failed: " << e.what() << std::endl;
+        stop();
+        m_gains.clear();
+        radioController.onMessage(message_level_t::Error,
+                QT_TRANSLATE_NOOP("CRadioController",
+                    "The SoapySDR device could not apply its gain settings."));
+        return false;
+    }
 
     if (m_device->hasDCOffsetMode(SOAPY_SDR_RX, 0)) {
         m_device->setDCOffsetMode(SOAPY_SDR_RX, 0, true);
@@ -312,6 +336,7 @@ float CSoapySdr::setGain(int32_t gainIndex)
     if (m_device != nullptr) {
         try {
             m_device->setGain(SOAPY_SDR_RX, 0, m_gains.at(gainIndex));
+            m_requestedGain = gainIndex;
         }
         catch (const out_of_range&) {
             std::clog << "Soapy gain " << gainIndex << " is out of range" << std::endl;
@@ -320,6 +345,8 @@ float CSoapySdr::setGain(int32_t gainIndex)
         std::clog << "Soapy gain is " << g << std::endl;
         return g;
     }
+    if (gainIndex >= 0)
+        m_requestedGain = gainIndex;
     return 0;
 }
 
