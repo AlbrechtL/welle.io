@@ -61,6 +61,10 @@ class Viterbi
         void update_viterbi_blk_NEON( struct v *vp,
                                       COMPUTETYPE *syms,
                                       int16_t nbits);
+#elif defined(__SSE2__) || (defined(_MSC_VER) && defined(_M_X64))
+        void update_viterbi_blk_SSE2( struct v *vp,
+                                      COMPUTETYPE *syms,
+                                      int16_t nbits);
 #endif
 
         void chainback_viterbi( struct v *vp,
