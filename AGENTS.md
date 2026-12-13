@@ -13,7 +13,11 @@ welle.io is a DAB/DAB+ software defined radio: a decoder library
   only your own files (`git add <files>`, not `git add -A`).
 * The development branch is **`master`**; releases are tags (`vX.Y`).
   There is no `next` branch any more.
-* Don't rewrite history that is already on `origin` (no force push).
+* Never rewrite the history of `master` or force push it. On pull request
+  branches, rewriting history and force pushing (`git push
+  --force-with-lease`) is wanted where possible and sensible, so that the
+  commits stay clean: fold review fixes into the commit they belong to and
+  rebase onto `master` instead of adding fix-up or merge commits.
 * Commit messages, if asked for: `type(scope): summary` (`feat(gui):`,
   `fix(backend):`, `test(gui):`, `docs:` …), English, body explains what
   and why.
@@ -22,7 +26,8 @@ welle.io is a DAB/DAB+ software defined radio: a decoder library
 * New source files: a short description and the GPL v2+ text, plus the line
   "This file was generated with the help of an AI assistant (Claude Code)."
   **No copyright line and no author line.** Banners of existing files (also
-  copied SDR-J code) stay as they are.
+  copied SDR-J code) keep their copyright lines; if a larger part of an
+  existing file was written with an AI assistant, add a line saying so.
 * Technical documentation of a feature goes into `docs/development/` (e.g.
   `docs/development/spi-station-logos.md`), user documentation into
   `docs/user-guide/` or `docs/devices/`, **not into `README.md`**. `docs/` is
@@ -30,7 +35,10 @@ welle.io is a DAB/DAB+ software defined radio: a decoder library
 * Backend changes have to be reviewable: change as few existing files and
   lines as possible, extend existing classes instead of adding new base
   classes or moving code (e.g. the SPI subchannel reuses `DabAudio` with a
-  `DabProcessor`), keep new code in new, self-contained files. Split the
+  `DabProcessor`). A new file is not required: code that is part of an
+  existing class's job (e.g. a helper of `OfdmDecoder`, a format
+  conversion of an input) goes into that class's files; use new,
+  self-contained files only for a component of its own. Split the
   work into commits that each build and pass their tests: bug fixes first
   and separately, then backend, then GUI. Check intermediate commits in a
   `git worktree` before reporting them as done.
