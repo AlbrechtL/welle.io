@@ -119,6 +119,7 @@ class RadioReceiver {
         RadioReceiverStats getReceiverStats() const;
 
     private:
+        friend class TestDabAudioBounds;
         bool playProgramme(ProgrammeHandlerInterface& handler,
                 const Service& s,
                 const std::string& dumpFileName,

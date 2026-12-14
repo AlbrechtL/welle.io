@@ -78,6 +78,7 @@ class MscHandler
 
     private:
         friend class OfdmDecoder;
+        friend class TestDabAudioBounds;
         void processMscBlock(const softbit_t *fbits, int16_t blkno);
 
         struct SelectedStream {
