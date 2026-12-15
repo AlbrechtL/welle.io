@@ -8,6 +8,8 @@
  *
  *    The coherent demodulator (CoherentDemodulator) was added with the
  *    help of an AI assistant (Claude Code).
+ *    OfdmDecoder::scaleSoftBits() was added with the help of an AI assistant
+ *    (Oh my Pi with DeepSeek V4.1 Flash).
  *
  *    This file is part of the SDR-J (JSDR).
  *    SDR-J is free software; you can redistribute it and/or modify
@@ -148,6 +150,16 @@ class OfdmDecoder
         void    reset();
         // Takes effect with the next frame
         void    setDemodulationMethod(DemodulationMethod method);
+
+        // Scale each phase difference relative to the mean carrier amplitude.
+        // norm = (|real| + |imag|) * meanNorm
+        // scale = norm > 0 ? 127 / sqrt(norm) : 0
+        // For each component x, clamp -x * scale to [-127, 127] and truncate
+        // towards zero. NEON and SSE2 use the same single-precision square
+        // root and division as the scalar loop.
+        static void scaleSoftBits(const DSPCOMPLEX* diffs, int32_t count,
+                                  DSPFLOAT meanNorm, softbit_t* re, softbit_t* im);
+
     private:
         int16_t get_snr(DSPCOMPLEX *, uint8_t method);
 
