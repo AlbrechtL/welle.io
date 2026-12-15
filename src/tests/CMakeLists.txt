@@ -47,6 +47,11 @@ target_link_libraries(tst_dabaudio PRIVATE welle_test_common Qt6::Test)
 add_test(NAME unit.dabaudio COMMAND tst_dabaudio)
 set_tests_properties(unit.dabaudio PROPERTIES LABELS unit TIMEOUT 30)
 
+add_executable(tst_ofdm_handoff unit/tst_ofdm_handoff.cpp)
+target_link_libraries(tst_ofdm_handoff PRIVATE welle_test_common Qt6::Test)
+add_test(NAME unit.ofdm_handoff COMMAND tst_ofdm_handoff)
+set_tests_properties(unit.ofdm_handoff PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(tst_rawfile unit/tst_rawfile.cpp)
 target_link_libraries(tst_rawfile PRIVATE welle_test_common Qt6::Test)
 add_test(NAME unit.rawfile COMMAND tst_rawfile)
@@ -103,6 +108,9 @@ add_test(NAME unit.frequency_shifter COMMAND tst_frequency_shifter)
 add_executable(tst_viterbi unit/tst_viterbi.cpp)
 target_link_libraries(tst_viterbi PRIVATE welle_test_common Qt6::Test)
 add_test(NAME unit.viterbi COMMAND tst_viterbi)
+add_executable(tst_soft_bits unit/tst_soft_bits.cpp)
+target_link_libraries(tst_soft_bits PRIVATE welle_test_common Qt6::Test)
+add_test(NAME unit.soft_bits COMMAND tst_soft_bits)
 
 add_executable(tst_coherent_demod unit/tst_coherent_demod.cpp)
 target_link_libraries(tst_coherent_demod PRIVATE welle_test_common Qt6::Test)
@@ -130,7 +138,7 @@ add_executable(rstest ${CMAKE_SOURCE_DIR}/src/libs/fec/test/rstest.c)
 target_link_libraries(rstest PRIVATE welle)
 add_test(NAME unit.reed_solomon COMMAND rstest)
 
-set_tests_properties(unit.rawfile unit.dabconstants unit.fib unit.mp2_scf_crc unit.spi unit.software_agc unit.rtl_tcp unit.rational_resampler unit.coarse_frequency unit.frequency_shifter unit.viterbi unit.coherent_demod unit.reed_solomon PROPERTIES LABELS unit)
+set_tests_properties(unit.rawfile unit.dabconstants unit.fib unit.mp2_scf_crc unit.spi unit.software_agc unit.rtl_tcp unit.rational_resampler unit.coarse_frequency unit.frequency_shifter unit.viterbi unit.soft_bits unit.coherent_demod unit.reed_solomon PROPERTIES LABELS unit)
 
 # Recordings of the welle.io-test-data repository. Every clip of its
 # manifest becomes one test, backend.recording.<clip id>, which runs

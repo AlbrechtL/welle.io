@@ -8,6 +8,8 @@
  *
  *    The coherent demodulator (CoherentDemodulator) was added with the
  *    help of an AI assistant (Claude Code).
+ *    OfdmDecoder::scaleSoftBits() was added with the help of an AI assistant
+ *    (Oh my Pi with DeepSeek V4.1 Flash).
  *
  *    This file is part of the SDR-J (JSDR).
  *    SDR-J is free software; you can redistribute it and/or modify
@@ -33,10 +35,25 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include "ofdm-decoder.h"
 #include "phasetable.h"
 #include "various/profiling.h"
 #include <iostream>
+
+// MSVC does not define __aarch64__ / __ARM_NEON, but it has the AArch64
+// NEON intrinsics on ARM64
+#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(_M_ARM64)
+#  include <arm_neon.h>
+#  define WELLE_SOFTBITS_NEON 1
+#endif
+
+// SSE2 is part of the x86-64 baseline, so it needs no -march flag and no
+// run-time check
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#  include <emmintrin.h>
+#  define WELLE_SOFTBITS_SSE2 1
+#endif
 
 /**
  * \brief OfdmDecoder
@@ -75,7 +92,21 @@ OfdmDecoder::OfdmDecoder(
 
 OfdmDecoder::~OfdmDecoder()
 {
+    stopWorker();
+}
+
+void OfdmDecoder::stopWorker()
+{
+    // Request stop without waiting for the frame mutex: the worker checks this
+    // atomic flag between symbols. Joining still waits for the current symbol
+    // and any in-progress callback; this is not an immediate cancellation.
     running = false;
+    {
+        // Pair the notification with the wait predicates. Without this barrier
+        // a waiter could check the flag, miss notify_all(), then sleep forever.
+        std::lock_guard<std::mutex> lock(mutex);
+        ++generation;
+    }
     pending_symbols_cv.notify_all();
     if (thread.joinable()) {
         thread.join();
@@ -84,14 +115,33 @@ OfdmDecoder::~OfdmDecoder()
 
 void OfdmDecoder::reset()
 {
-    running = false;
-    pending_symbols_cv.notify_all();
-    if (thread.joinable()) {
-        thread.join();
-    }
+    resetWorker([](OfdmDecoder& decoder) {
+        return std::thread(&OfdmDecoder::workerthread, &decoder);
+    });
+}
 
+void OfdmDecoder::resetWorker(std::thread (*start)(OfdmDecoder&))
+{
+    // Lifecycle calls are serialized by the owner. A submission waiting on
+    // pending_symbols_cv must not cross into this new decoder generation.
+    stopWorker();
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        num_pending_symbols = 0;
+        pending_symbols.clear();
+        constellationPoints.clear();
+        running = true;
+    }
     coherent.reset();
-    thread = std::thread(&OfdmDecoder::workerthread, this);
+    try {
+        thread = start(*this);
+    }
+    catch (...) {
+        // A failed start must not leave producers waiting for a missing worker.
+        // Invalidate this generation and wake any submissions already waiting.
+        stopWorker();
+        throw;
+    }
 }
 
 void OfdmDecoder::setDemodulationMethod(DemodulationMethod method)
@@ -108,13 +158,16 @@ void OfdmDecoder::workerthread()
 {
     int currentSym = 0;
 
-    running = true;
-
     while (running) {
         std::unique_lock<std::mutex> lock(mutex);
-        // The predicate catches symbols that were pushed before we started waiting
-        pending_symbols_cv.wait_for(lock, std::chrono::milliseconds(100),
-                [this]{ return num_pending_symbols > 0 or not running; });
+        // A notification is only a hint. Work may already have arrived before
+        // this thread started waiting, or the wakeup may be spurious.
+        pending_symbols_cv.wait(lock, [this] {
+            return !running || num_pending_symbols > 0;
+        });
+        if (!running) {
+            break;
+        }
 
         if (currentSym == 0) {
             constellationPoints.clear();
@@ -141,7 +194,9 @@ void OfdmDecoder::workerthread()
             }
         }
 
-        // Wake up pushAllSymbols() if it waits for us to finish
+        // Keep frame storage protected throughout decoding; release the single
+        // handoff slot only after its last symbol has been consumed.
+        lock.unlock();
         pending_symbols_cv.notify_all();
     }
 
@@ -151,13 +206,19 @@ void OfdmDecoder::workerthread()
 void OfdmDecoder::pushAllSymbols(std::vector<std::vector<DSPCOMPLEX> >&& syms)
 {
     std::unique_lock<std::mutex> lock(mutex);
-
-    // Don't overwrite symbols the worker thread has not decoded yet
-    pending_symbols_cv.wait(lock,
-            [this]{ return num_pending_symbols == 0 or not running; });
-
+    const auto submission_generation = generation;
+    // Never replace a frame the consumer has not read. Waiting also releases
+    // the mutex, so the consumer can drain the slot even under scheduling delay.
+    pending_symbols_cv.wait(lock, [this, submission_generation] {
+        return !running || generation != submission_generation ||
+               num_pending_symbols == 0;
+    });
+    if (!running || generation != submission_generation) {
+        return;
+    }
     pending_symbols = std::move(syms);
     num_pending_symbols = pending_symbols.size();
+    lock.unlock();
     pending_symbols_cv.notify_all();
 }
 
@@ -283,12 +344,90 @@ void OfdmDecoder::decodeDifferential()
      * carrier at 45 degrees gives 63, as before.
      */
     const DSPFLOAT meanNorm = sumNorm / params.K;
-    for (int16_t i = 0; i < params.K; i ++) {
-        const DSPCOMPLEX r1 = carrierDiffs[i];
-        const DSPFLOAT norm = l1_norm(r1) * meanNorm;
+    scaleSoftBits(carrierDiffs.data(), params.K, meanNorm,
+                  ibits.data(), ibits.data() + params.K);
+}
+
+void OfdmDecoder::scaleSoftBits(const DSPCOMPLEX* diffs, int32_t count, DSPFLOAT meanNorm,
+                                softbit_t* re, softbit_t* im)
+{
+    int32_t i = 0;
+#if defined(WELLE_SOFTBITS_NEON)
+    // std::complex<float> is layout compatible with float[2]
+    const float* f = reinterpret_cast<const float*>(diffs);
+    const float32x4_t vMean = vdupq_n_f32(meanNorm);
+    const float32x4_t vZero = vdupq_n_f32(0.0f);
+    const float32x4_t vMax = vdupq_n_f32(127.0f);
+    const float32x4_t vMin = vdupq_n_f32(-127.0f);
+    for (; i + 4 <= count; i += 4) {
+        // de-interleave: val[0] = 4 x re, val[1] = 4 x im
+        const float32x4x2_t d = vld2q_f32(f + 2 * i);
+        const float32x4_t norm = vmulq_f32(
+                vaddq_f32(vabsq_f32(d.val[0]), vabsq_f32(d.val[1])), vMean);
+        // 127 / sqrt(norm): IEEE square root and division, rounded once each,
+        // exactly like the C++ loop below
+        const float32x4_t inv = vdivq_f32(vMax, vsqrtq_f32(norm));
+        // scale 0 for norm <= 0 (and NaN), where 1 / sqrt is not finite
+        const uint32x4_t positive = vcgtq_f32(norm, vZero);
+        const float32x4_t scale = vreinterpretq_f32_u32(
+                vandq_u32(vreinterpretq_u32_f32(inv), positive));
+        // vcvtq_s32_f32 rounds towards zero, like the conversion to int8_t
+        const float32x4_t r = vminq_f32(vmaxq_f32(
+                vnegq_f32(vmulq_f32(d.val[0], scale)), vMin), vMax);
+        const float32x4_t m = vminq_f32(vmaxq_f32(
+                vnegq_f32(vmulq_f32(d.val[1], scale)), vMin), vMax);
+        const int16x4_t r16 = vmovn_s32(vcvtq_s32_f32(r));
+        const int16x4_t m16 = vmovn_s32(vcvtq_s32_f32(m));
+        const int8x8_t packed = vmovn_s16(vcombine_s16(r16, m16));
+        int8_t out[8];
+        vst1_s8(out, packed);
+        for (int k = 0; k < 4; k++) {
+            re[i + k] = out[k];
+            im[i + k] = out[4 + k];
+        }
+    }
+#endif
+#if defined(WELLE_SOFTBITS_SSE2)
+    // same as the NEON path, four carriers at a time
+    const float* g = reinterpret_cast<const float*>(diffs);
+    const __m128 vMean = _mm_set1_ps(meanNorm);
+    const __m128 vZero = _mm_setzero_ps();
+    const __m128 vMax = _mm_set1_ps(127.0f);
+    const __m128 vMin = _mm_set1_ps(-127.0f);
+    const __m128 vAbs = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
+    const __m128 vSign = _mm_castsi128_ps(_mm_set1_epi32(0x80000000));
+    for (; i + 4 <= count; i += 4) {
+        // de-interleave: a = re0 im0 re1 im1, b = re2 im2 re3 im3
+        const __m128 a = _mm_loadu_ps(g + 2 * i);
+        const __m128 b = _mm_loadu_ps(g + 2 * i + 4);
+        const __m128 vRe = _mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0));
+        const __m128 vIm = _mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1));
+        const __m128 norm = _mm_mul_ps(
+                _mm_add_ps(_mm_and_ps(vRe, vAbs), _mm_and_ps(vIm, vAbs)), vMean);
+        // 127 / sqrt(norm): IEEE square root and division, rounded once each
+        const __m128 inv = _mm_div_ps(vMax, _mm_sqrt_ps(norm));
+        // scale 0 for norm <= 0 (and NaN), where 1 / sqrt is not finite
+        const __m128 scale = _mm_and_ps(inv, _mm_cmpgt_ps(norm, vZero));
+        // truncating conversion, like the conversion to int8_t below
+        const __m128 r = _mm_min_ps(_mm_max_ps(
+                _mm_mul_ps(vRe, _mm_xor_ps(scale, vSign)), vMin), vMax);
+        const __m128 m = _mm_min_ps(_mm_max_ps(
+                _mm_mul_ps(vIm, _mm_xor_ps(scale, vSign)), vMin), vMax);
+        // 4 x re and 4 x im as int16, then as int8 in the low 8 bytes
+        const __m128i r16 = _mm_packs_epi32(_mm_cvttps_epi32(r), _mm_cvttps_epi32(m));
+        const __m128i packed = _mm_packs_epi16(r16, r16);
+        const int32_t lo = _mm_cvtsi128_si32(packed);
+        const int32_t hi = _mm_cvtsi128_si32(_mm_srli_si128(packed, 4));
+        std::memcpy(re + i, &lo, 4);
+        std::memcpy(im + i, &hi, 4);
+    }
+#endif
+    for (; i < count; i++) {
+        const DSPCOMPLEX r1 = diffs[i];
+        const DSPFLOAT norm = (std::abs(real(r1)) + std::abs(imag(r1))) * meanNorm;
         const DSPFLOAT scale = norm > 0 ? 127.0f / std::sqrt(norm) : 0;
-        ibits[i]            = std::max(-127.0f, std::min(127.0f, -real (r1) * scale));
-        ibits[params.K + i] = std::max(-127.0f, std::min(127.0f, -imag (r1) * scale));
+        re[i] = std::max(-127.0f, std::min(127.0f, -real(r1) * scale));
+        im[i] = std::max(-127.0f, std::min(127.0f, -imag(r1) * scale));
     }
 }
 

@@ -8,6 +8,8 @@
  *
  *    The coherent demodulator (CoherentDemodulator) was added with the
  *    help of an AI assistant (Claude Code).
+ *    OfdmDecoder::scaleSoftBits() was added with the help of an AI assistant
+ *    (Oh my Pi with DeepSeek V4.1 Flash).
  *
  *    This file is part of the SDR-J (JSDR).
  *    SDR-J is free software; you can redistribute it and/or modify
@@ -148,22 +150,40 @@ class OfdmDecoder
         void    reset();
         // Takes effect with the next frame
         void    setDemodulationMethod(DemodulationMethod method);
+
+        // Scale each phase difference relative to the mean carrier amplitude.
+        // norm = (|real| + |imag|) * meanNorm
+        // scale = norm > 0 ? 127 / sqrt(norm) : 0
+        // For each component x, clamp -x * scale to [-127, 127] and truncate
+        // towards zero. NEON and SSE2 use the same single-precision square
+        // root and division as the scalar loop.
+        static void scaleSoftBits(const DSPCOMPLEX* diffs, int32_t count,
+                                  DSPFLOAT meanNorm, softbit_t* re, softbit_t* im);
+
     private:
+        friend class OfdmDecoderTestAccess;
         int16_t get_snr(DSPCOMPLEX *, uint8_t method);
 
         const DABParams& params;
         RadioControllerInterface& radioInterface;
         FicHandler& ficHandler;
         MscHandler& mscHandler;
-        std::atomic<bool> running = ATOMIC_VAR_INIT(false);
+        // Set before starting the worker. The worker must never undo a stop request.
+        std::atomic<bool> running = ATOMIC_VAR_INIT(true);
 
         std::condition_variable pending_symbols_cv;
         std::mutex mutex;
         int num_pending_symbols = 0;
+        // Defensive barrier for reset(), currently not called by receiver restart.
+        // Invalidates waiting submissions; protected by mutex.
+        uint64_t generation = 0;
         std::vector<std::vector<DSPCOMPLEX> > pending_symbols;
 
         std::thread thread;
         void workerthread(void);
+        void stopWorker();
+        // Injectable thread construction keeps the failure path testable.
+        void resetWorker(std::thread (*start)(OfdmDecoder&));
         void processPRS();
         void decodeDataSymbol(int32_t n);
         void decodeDifferential();
