@@ -27,6 +27,9 @@
 #if (defined(__ARM_NEON) && defined(__aarch64__)) || defined(_M_ARM64)
 #  include <arm_neon.h>
 #  define WELLE_HAVE_NEON 1
+#elif defined(__SSE2__) || (defined(_MSC_VER) && defined(_M_X64))
+#  include <emmintrin.h>
+#  define WELLE_HAVE_SSE2 1
 #endif
 
 #ifdef _WIN32
@@ -244,6 +247,8 @@ void Viterbi::deconvolve(softbit_t *input, uint8_t *output)
 
 #if defined(WELLE_HAVE_NEON)
     update_viterbi_blk_NEON (&vp, symbols, frameBits + (K - 1));
+#elif defined(WELLE_HAVE_SSE2)
+    update_viterbi_blk_SSE2 (&vp, symbols, frameBits + (K - 1));
 #else
     update_viterbi_blk_GENERIC (&vp, symbols, frameBits + (K - 1));
 #endif
@@ -383,6 +388,81 @@ void Viterbi::update_viterbi_blk_NEON(
             const uint16x8_t floor = vdupq_n_u16(vminvq_u16(low));
             for (int c = 0; c < NUMSTATES / 8; c++)
                 vst1q_u16(newm + 8 * c, vsubq_u16(vld1q_u16(newm + 8 * c), floor));
+        }
+        metric_t *tmp = vp->old_metrics;
+        vp->old_metrics = vp->new_metrics;
+        vp->new_metrics = tmp;
+    }
+}
+#endif
+
+#if defined(WELLE_HAVE_SSE2)
+/* SSE2 version of update_viterbi_blk_GENERIC, the same algorithm as the NEON
+ * version. SSE2 has only signed 16 bit min and compare, but they decide like
+ * the unsigned ones of the portable code: the renormalization keeps newm[0]
+ * at or below 137 and the spread of the path metrics is bounded by the code
+ * memory (6 * 1020), so all metrics stay far below 32768.
+ * _mm_movemask_epi8 gathers the decision bits in the order 2i, 2i+1.
+ */
+void Viterbi::update_viterbi_blk_SSE2(
+        struct v *vp,
+        COMPUTETYPE *syms,
+        int16_t nbits)
+{
+    const __m128i maxMetric = _mm_set1_epi16(RATE * 255);
+    __m128i branch[RATE][NUMSTATES / 16];
+    for (int j = 0; j < RATE; j++)
+        for (int c = 0; c < NUMSTATES / 16; c++)
+            branch[j][c] = _mm_load_si128(
+                    (const __m128i *)&Branchtab[j * NUMSTATES / 2 + 8 * c]);
+
+    decision_t *d = (decision_t *)vp->decisions;
+    for (int32_t s = 0; s < nbits; s++) {
+        const __m128i sym0 = _mm_set1_epi16((short)syms[s * RATE + 0]);
+        const __m128i sym1 = _mm_set1_epi16((short)syms[s * RATE + 1]);
+        const __m128i sym2 = _mm_set1_epi16((short)syms[s * RATE + 2]);
+        const __m128i sym3 = _mm_set1_epi16((short)syms[s * RATE + 3]);
+        const COMPUTETYPE *oldm = vp->old_metrics->t;
+        COMPUTETYPE *newm = vp->new_metrics->t;
+        DECISIONTYPE words[NUMSTATES / 32] = {0, 0};
+
+        for (int c = 0; c < NUMSTATES / 16; c++) {
+            const __m128i metric = _mm_add_epi16(
+                    _mm_add_epi16(_mm_xor_si128(branch[0][c], sym0), _mm_xor_si128(branch[1][c], sym1)),
+                    _mm_add_epi16(_mm_xor_si128(branch[2][c], sym2), _mm_xor_si128(branch[3][c], sym3)));
+            const __m128i inverse = _mm_sub_epi16(maxMetric, metric);
+            const __m128i lo = _mm_load_si128((const __m128i *)(oldm + 8 * c));
+            const __m128i hi = _mm_load_si128((const __m128i *)(oldm + NUMSTATES / 2 + 8 * c));
+            const __m128i m0 = _mm_add_epi16(lo, metric);
+            const __m128i m1 = _mm_add_epi16(hi, inverse);
+            const __m128i m2 = _mm_add_epi16(lo, inverse);
+            const __m128i m3 = _mm_add_epi16(hi, metric);
+
+            const __m128i a = _mm_min_epi16(m0, m1);
+            const __m128i b = _mm_min_epi16(m2, m3);
+            _mm_store_si128((__m128i *)(newm + 16 * c), _mm_unpacklo_epi16(a, b));
+            _mm_store_si128((__m128i *)(newm + 16 * c + 8), _mm_unpackhi_epi16(a, b));
+
+            const __m128i d0 = _mm_cmpgt_epi16(m0, m1);
+            const __m128i d1 = _mm_cmpgt_epi16(m2, m3);
+            const uint32_t half = (uint32_t)_mm_movemask_epi8(_mm_packs_epi16(
+                    _mm_unpacklo_epi16(d0, d1), _mm_unpackhi_epi16(d0, d1)));
+            words[c >> 1] |= half << (16 * (c & 1));
+        }
+        d[s].w[0] = words[0];
+        d[s].w[1] = words[1];
+
+        if (newm[0] > RENORMALIZE_THRESHOLD) {
+            __m128i low = _mm_load_si128((const __m128i *)newm);
+            for (int c = 1; c < NUMSTATES / 8; c++)
+                low = _mm_min_epi16(low, _mm_load_si128((const __m128i *)(newm + 8 * c)));
+            low = _mm_min_epi16(low, _mm_shuffle_epi32(low, _MM_SHUFFLE(1, 0, 3, 2)));
+            low = _mm_min_epi16(low, _mm_shuffle_epi32(low, _MM_SHUFFLE(2, 3, 0, 1)));
+            low = _mm_min_epi16(low, _mm_shufflelo_epi16(low, _MM_SHUFFLE(2, 3, 0, 1)));
+            const __m128i floor = _mm_shuffle_epi32(low, _MM_SHUFFLE(0, 0, 0, 0));
+            for (int c = 0; c < NUMSTATES / 8; c++)
+                _mm_store_si128((__m128i *)(newm + 8 * c), _mm_sub_epi16(
+                        _mm_load_si128((const __m128i *)(newm + 8 * c)), floor));
         }
         metric_t *tmp = vp->old_metrics;
         vp->old_metrics = vp->new_metrics;

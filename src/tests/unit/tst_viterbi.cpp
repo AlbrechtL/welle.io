@@ -21,7 +21,7 @@
 
 // unit.viterbi: the Viterbi decoder of the DAB convolutional code (rate 1/4,
 // constraint length 7), whichever implementation the platform uses (NEON on
-// AArch64, portable C++ elsewhere).
+// AArch64, SSE2 on x86, portable C++ elsewhere).
 //
 // roundTrip: encoded data is decoded again, without and with noise.
 // sameAsPortableCode: every implementation has to decide exactly like the
