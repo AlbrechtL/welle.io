@@ -267,9 +267,16 @@ void RtlTcpTests::reportsGainOfAgc()
         input.getSamples(buffer.data(), buffer.size());
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    const int index = input.getGainIndex();
-    QVERIFY2(index >= 0 && index < maxIndex, qPrintable(QString("Gain index %1").arg(index)));
-    QCOMPARE(input.getGain(), gains[index]);
+    // setGain publishes the index before sending the command and the dB
+    // value afterwards; the two getters are not an atomic snapshot. Stop
+    // further AGC decisions and allow an in-flight update to finish.
+    input.setAgc(false);
+    const auto reportsReducedGain = [&] {
+        const int index = input.getGainIndex();
+        return index >= 0 && index < maxIndex &&
+               qFuzzyCompare(input.getGain(), gains[index]);
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(reportsReducedGain(), 2000);
 }
 
 QTEST_GUILESS_MAIN(RtlTcpTests)
