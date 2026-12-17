@@ -69,6 +69,13 @@ public:
     virtual ~CVirtualInput() { stopRecording(); }
     virtual CDeviceID getID(void) = 0;
 
+    // Receiver-wide buffer overruns during this input object's lifetime.
+    // Ordinary resets/retunes do not count.
+    struct BufferStats {
+        uint64_t errors = 0;
+    };
+    virtual BufferStats bufferStats() { return {}; }
+
     /* I/Q recording: the samples the device passes to the decoder
      * (2.048 MS/s) are written to a file. A device calls
      * putIntoRecordBuffer() and tells its format with recordFormat().

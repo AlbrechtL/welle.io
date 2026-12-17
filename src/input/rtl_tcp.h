@@ -68,6 +68,7 @@ public:
     std::vector<DSPCOMPLEX> getSpectrumSamples(int size);
     int32_t getSamplesToRead(void);
     void reset(void);
+    BufferStats bufferStats() override;
     float getGain(void) const;
     int getGainIndex(void) const;
     float setGain(int gain);
@@ -84,19 +85,26 @@ public:
     RadioControllerInterface& radioController;
 
 private:
+    friend class RtlTcpFlowTests;
     void stop(void);
     void agcTimer(void);
     void receiveData(void);
+    void publishSamples(const std::vector<uint8_t>& buffer, uint64_t generation);
     void receiveAndReconnect(void);
     void networkBufferCopy(void);
     void handleDisconnect(void);
     void joinThreads(void);
+    // Transfer only complete I/Q pairs that fit; leave the remainder upstream.
+    static int transferIQ(RingBuffer<uint8_t>& source, RingBuffer<uint8_t>& destination,
+                          uint8_t* scratch, int capacity);
 
     std::mutex mutex;
     // RingBuffer is SPSC, but reset() changes both indices. Serialize it
     // with all sample-buffer access and with the complete network-to-output
     // transfer, so a transfer cannot publish pre-reset samples afterwards.
     std::mutex sampleMutex;
+    uint64_t bufferGeneration = 0;
+    BufferStats bufferStats_; // protected by sampleMutex
     Socket sock;
     std::thread receiveThread;
     std::atomic<bool> agcRunning{false};
@@ -124,8 +132,6 @@ private:
 
     bool firstData = true;
     bool firstFilledNetworkBuffer = false;
-    int64_t oldTime_us = 0;
-    int64_t nextStop_us = 0;
     dongle_info_t dongleInfo;
 
     // Gain values for the different tuners
