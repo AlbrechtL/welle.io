@@ -36,6 +36,16 @@
 //  a service is selected or not.
 
 #define CUSize  (4 * 16)
+namespace {
+// FIG 0/1 supplies these values. Validate before constructing a decoder or
+// using them as a slice into the CIF, including during reconfiguration.
+bool fitsInCif(const Subchannel& sub)
+{
+    return sub.length > 0 && sub.length <= 864 &&
+        sub.startAddr >= 0 && sub.startAddr <= 864 - sub.length;
+}
+}
+
 //  Note CIF counts from 0 .. 3
 MscHandler::MscHandler(
         const DABParams& p,
@@ -67,6 +77,9 @@ bool MscHandler::addSubchannel(
         const Subchannel& sub)
 {
     std::lock_guard<std::mutex> lock(mutex);
+
+    if (!fitsInCif(sub))
+        return false;
 
     // check not already in list
     for (const auto& stream : streams) {
@@ -102,6 +115,9 @@ bool MscHandler::addDataSubchannel(
         const Subchannel& sub)
 {
     std::lock_guard<std::mutex> lock(mutex);
+
+    if (!fitsInCif(sub))
+        return false;
 
     // check not already in list
     for (const auto& stream : streams) {
@@ -206,7 +222,7 @@ void MscHandler::applyReconfiguration()
         const auto newSubCh = std::find_if(
                 reconfigurationSubChannels.begin(), reconfigurationSubChannels.end(),
                 [&](const Subchannel& sub) { return sub.subChId == stream.subCh.subChId; });
-        if (newSubCh == reconfigurationSubChannels.end()) {
+        if (newSubCh == reconfigurationSubChannels.end() || !fitsInCif(*newSubCh)) {
             continue;
         }
 

@@ -165,9 +165,8 @@ bool RadioReceiver::playProgramme(ProgrammeHandlerInterface& handler,
 
                 if (sc.audioType() == AudioServiceComponentType::DAB ||
                     sc.audioType() == AudioServiceComponentType::DABPlus) {
-                    mscHandler.addSubchannel(
+                    return mscHandler.addSubchannel(
                             handler, sc.audioType(), dumpFileName, subch);
-                    return true;
                 }
             }
         }

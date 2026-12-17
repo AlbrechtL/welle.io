@@ -52,6 +52,11 @@ target_link_libraries(tst_ofdm_handoff PRIVATE welle_test_common Qt6::Test)
 add_test(NAME unit.ofdm_handoff COMMAND tst_ofdm_handoff)
 set_tests_properties(unit.ofdm_handoff PROPERTIES LABELS unit TIMEOUT 30)
 
+add_executable(tst_dabaudio_bounds unit/tst_dabaudio_bounds.cpp)
+target_link_libraries(tst_dabaudio_bounds PRIVATE welle_test_common Qt6::Test)
+add_test(NAME unit.dabaudio_bounds COMMAND tst_dabaudio_bounds)
+set_tests_properties(unit.dabaudio_bounds PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(tst_rawfile unit/tst_rawfile.cpp)
 target_link_libraries(tst_rawfile PRIVATE welle_test_common Qt6::Test)
 add_test(NAME unit.rawfile COMMAND tst_rawfile)
