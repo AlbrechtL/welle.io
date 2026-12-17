@@ -30,6 +30,7 @@
 #include <thread>
 #include <mutex>
 #include "virtual_input.h"
+#include "software_agc.h"
 #include "ringbuffer.h"
 #include <SoapySDR/Version.hpp>
 #include <SoapySDR/Modules.hpp>
@@ -70,8 +71,7 @@ private:
     void setDriverArgs(const std::string& args);
     void setAntenna(const std::string& antenna);
     void setClockSource(const std::string& clock_source);
-    void decreaseGain();
-    void increaseGain();
+    int getGainIndexLocked() const;
     void updateGains();
 
     RadioControllerInterface& radioController;
@@ -83,7 +83,10 @@ private:
     std::atomic<bool> m_running = ATOMIC_VAR_INIT(false);
     std::atomic<bool> m_sw_agc{false};
     // Complete a pending automatic gain command before accepting manual control.
-    std::mutex m_gainMutex;
+    mutable std::mutex m_gainMutex;
+    SoftwareAgc m_agc{250};
+    bool m_agcFault = false;
+    uint64_t m_gainGeneration = 0;
 
     RingBuffer<DSPCOMPLEX> m_sampleBuffer;
     RingBuffer<DSPCOMPLEX> m_spectrumSampleBuffer;
