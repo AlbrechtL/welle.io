@@ -59,6 +59,17 @@ public:
     std::atomic<int> writes{0};
     std::function<int(void*, size_t)> feed;
     std::function<void(double)> onGain;
+    size_t mtu = 4096;
+    std::vector<double> commands;
+    bool failGain = false;
+    int failedWrites = 0;
+    mutable int gainReads = 0;
+    bool slowGain = false;
+    double readback = 0;
+    bool overrideReadback = false;
+    double frequency = 0;
+    void setFrequency(int, size_t, double value, const SoapySDR::Kwargs&) override { frequency = value; }
+    double getFrequency(int, size_t) const override { return frequency; }
     SoapySDR::Range range = nextRange;
     std::atomic<bool> activated{false};
     double gainAtActivation = -1;
@@ -74,7 +85,7 @@ public:
         const std::vector<size_t>&, const SoapySDR::Kwargs&) override {
         return reinterpret_cast<SoapySDR::Stream*>(this);
     }
-    size_t getStreamMTU(SoapySDR::Stream*) const override { return 16; }
+    size_t getStreamMTU(SoapySDR::Stream*) const override { return mtu; }
     int activateStream(SoapySDR::Stream*, int, long long, size_t) override {
         ++streamActivations;
         gainAtActivation = gain;
@@ -97,6 +108,9 @@ public:
     double getGain(const int direction, const size_t channel) const override {
         if (direction != SOAPY_SDR_RX || channel != 0)
             throw std::runtime_error("Unexpected gain channel");
+        ++gainReads;
+        if (slowGain) QThread::msleep(5);
+        if (overrideReadback) return readback;
         if (driverFault == "read") throw std::runtime_error("Test gain read failure");
         return gain;
     }
@@ -106,9 +120,11 @@ public:
             throw std::runtime_error("Unexpected gain channel");
         if (driverFault == "write") throw std::runtime_error("Test gain write failure");
         if (driverFault == "write-out-of-range") throw std::out_of_range("Test driver range failure");
+        if (failGain) { ++failedWrites; throw std::runtime_error("Test gain failure"); }
         if (onGain) onGain(value);
         gain = value;
         ++writes;
+        commands.push_back(value);
     }
 };
 
@@ -208,64 +224,6 @@ private slots:
         QCOMPARE(device->writes.load(), 2);
     }
 
-    void gainStep_data() {
-        QTest::addColumn<std::vector<double>>("gains");
-        QTest::addColumn<double>("current");
-        QTest::addColumn<bool>("decrease");
-        QTest::addColumn<double>("expected");
-        QTest::addColumn<int>("writes");
-        const std::vector<double> gains = {0, 10, 20, 30};
-        QTest::newRow("decrease-middle") << gains << 20.0 << true << 10.0 << 1;
-        QTest::newRow("decrease-maximum") << gains << 30.0 << true << 20.0 << 1;
-        QTest::newRow("decrease-minimum") << gains << 0.0 << true << 0.0 << 0;
-        QTest::newRow("decrease-between-steps") << gains << 25.0 << true << 20.0 << 1;
-        QTest::newRow("decrease-above-table") << gains << 35.0 << true << 30.0 << 1;
-        QTest::newRow("decrease-below-table") << gains << -5.0 << true << -5.0 << 0;
-        QTest::newRow("increase-middle") << gains << 10.0 << false << 20.0 << 1;
-        QTest::newRow("increase-minimum") << gains << 0.0 << false << 10.0 << 1;
-        QTest::newRow("increase-maximum") << gains << 30.0 << false << 30.0 << 0;
-        QTest::newRow("increase-between-steps") << gains << 15.0 << false << 20.0 << 1;
-        const std::vector<double> fractional = {-4.0, -1.5, 0.0, 2.5};
-        QTest::newRow("decrease-fractional-negative") << fractional << -1.5 << true << -4.0 << 1;
-        QTest::newRow("increase-fractional") << fractional << 0.0 << false << 2.5 << 1;
-        QTest::newRow("increase-decimal-maximum") << std::vector<double>{0.0, 1.3} << 1.3 << false << 1.3 << 0;
-        QTest::newRow("decrease-decimal-maximum") << std::vector<double>{0.0, 1.3} << 1.3 << true << 0.0 << 1;
-        QTest::newRow("increase-decimal-endpoint") << std::vector<double>{0.0, 1.3} << 0.0 << false << 1.3 << 1;
-        QTest::newRow("decrease-empty") << std::vector<double>{} << 10.0 << true << 10.0 << 0;
-        QTest::newRow("increase-empty") << std::vector<double>{} << 10.0 << false << 10.0 << 0;
-        QTest::newRow("decrease-single") << std::vector<double>{10} << 10.0 << true << 10.0 << 0;
-        QTest::newRow("increase-single") << std::vector<double>{10} << 10.0 << false << 10.0 << 0;
-    }
-
-    void gainStep() {
-        QFETCH(std::vector<double>, gains);
-        QFETCH(double, current);
-        QFETCH(bool, decrease);
-        QFETCH(double, expected);
-        QFETCH(int, writes);
-        NullRadioController controller;
-        CSoapySdr input(controller);
-        input.m_device = SoapySDR::Device::make("driver=welle_test_gain");
-        auto* device = dynamic_cast<GainDevice*>(input.m_device);
-        QVERIFY(device != nullptr);
-        device->gain = current;
-        input.m_gains = gains;
-        if (decrease) input.decreaseGain();
-        else input.increaseGain();
-        QCOMPARE(device->gain.load(), expected);
-        QCOMPARE(device->writes.load(), writes);
-        // input's destructor returns the fake device through Device::unmake.
-    }
-
-    void noDevice() {
-        NullRadioController controller;
-        CSoapySdr input(controller);
-        QVERIFY(input.m_device == nullptr);
-        input.decreaseGain();
-        input.increaseGain();
-        QVERIFY(input.m_device == nullptr);
-    }
-
     void gainBeforeOpen_data() {
         QTest::addColumn<bool>("explicitArgs");
         QTest::addColumn<int>("index");
@@ -305,6 +263,336 @@ private slots:
             input.stop();
             if (run == 0) QVERIFY(input.restart());
         }
+    }
+
+    void streamingAgc_data() {
+        QTest::addColumn<QString>("mode");
+        QTest::addColumn<double>("start");
+        QTest::addColumn<double>("maximum");
+        QTest::addColumn<int>("mtu");
+        QTest::addColumn<double>("step");
+        for (const char* mode : {"weak", "overload", "impulses", "manual",
+                                 "zero", "nan", "infinity", "gain-error"})
+            QTest::newRow(mode) << QString(mode) << (QString(mode)=="overload" ? 102.0 : 59.0) << 102.0 << 4096 << 1.0;
+        QTest::newRow("large-block") << QString("weak") << 59.0 << 102.0 << 18432 << 1.0;
+        QTest::newRow("rtl-range") << QString("weak") << 0.0 << 49.6 << 8192 << 1.0;
+        QTest::newRow("ceiling") << QString("ceiling") << 59.0 << 102.0 << 4096 << 1.0;
+        QTest::newRow("fractional-step") << QString("weak") << 0.0 << 49.6 << 4096 << 0.4;
+        QTest::newRow("fractional-endpoint") << QString("ceiling") << 0.0 << 1.3 << 4096 << 0.5;
+    }
+
+    void streamingAgc() {
+        QFETCH(QString, mode);
+        QFETCH(double, start);
+        QFETCH(double, maximum);
+        QFETCH(int, mtu);
+        QFETCH(double, step);
+        NullRadioController controller;
+        CSoapySdr input(controller);
+        input.m_device = SoapySDR::Device::make("driver=welle_test_gain");
+        auto* device = dynamic_cast<GainDevice*>(input.m_device);
+        device->range = SoapySDR::Range(0, maximum, step);
+        device->mtu = mtu;
+        device->gain = start;
+        device->failGain = mode == "gain-error";
+        input.updateGains();
+        input.setAgc(mode != "manual");
+        uint64_t remaining = uint64_t(INPUT_RATE) * 8;
+        uint32_t noise = 123456789;
+        device->feed = [&](void* buffer, size_t capacity) {
+            if (!remaining) { input.m_running = false; return 0; }
+            const size_t count = std::min<uint64_t>(capacity, remaining);
+            auto* samples = static_cast<DSPCOMPLEX*>(buffer);
+            const double reference = maximum > 50 ? 59 : 0;
+            const float amplitude = (mode == "ceiling" ? 1e-7 : .02) *
+                std::pow(10.0, (device->gain - reference) / 20.0);
+            auto component = [&]() {
+                noise = noise * 1664525u + 1013904223u;
+                const float value = (int(noise >> 16) - 32768) / 32768.0f;
+                return std::clamp(value * 1.73205f * amplitude, -1.0f, 1.0f);
+            };
+            for (size_t i = 0; i < count; ++i) samples[i] = {component(), component()};
+            if (mode == "zero") std::fill(samples, samples + count, DSPCOMPLEX{});
+            if (mode == "nan") samples[0] = {std::numeric_limits<float>::quiet_NaN(), 0};
+            if (mode == "infinity") samples[0] = {std::numeric_limits<float>::infinity(), 0};
+            if (mode == "impulses") samples[0] = {1, 1};
+            remaining -= count;
+            return int(count);
+        };
+        input.m_running = true;
+        // Exercise the actual streaming loop and its gain commands, not a
+        // second implementation of the controller in the test.
+        input.process(reinterpret_cast<SoapySDR::Stream*>(device));
+        QCOMPARE(remaining, uint64_t(0));
+        for (double command : device->commands) {
+            QVERIFY(command >= 0 && command <= maximum);
+            QVERIFY(std::find(input.m_gains.begin(), input.m_gains.end(), command) != input.m_gains.end());
+        }
+        if (mode == "weak" || mode == "impulses") {
+            QVERIFY(device->gain > start);
+            QVERIFY(input.m_agc.lastLevelDb() > -18 && input.m_agc.lastLevelDb() <= -11);
+            QVERIFY(device->writes < 20);
+        }
+        else if (mode == "overload") QVERIFY(device->gain < start);
+        else if (mode == "ceiling") QCOMPARE(device->gain.load(), maximum);
+        else {
+            QCOMPARE(device->gain.load(), start);
+            QCOMPARE(device->writes.load(), 0);
+        }
+        if (mode == "gain-error") QCOMPARE(device->failedWrites, 1);
+    }
+
+    void delayedGainSamples_data() {
+        QTest::addColumn<bool>("overload");
+        QTest::addColumn<bool>("retune");
+        QTest::newRow("weak") << false << false;
+        QTest::newRow("overload") << true << false;
+        QTest::newRow("retune") << false << true;
+    }
+
+    void delayedGainSamples() {
+        QFETCH(bool, overload);
+        QFETCH(bool, retune);
+        NullRadioController controller;
+        CSoapySdr input(controller);
+        input.m_device = SoapySDR::Device::make("driver=welle_test_gain");
+        auto* device = dynamic_cast<GainDevice*>(input.m_device);
+        QVERIFY(device != nullptr);
+        device->range = SoapySDR::Range(0, 102, 1);
+        device->gain = overload ? 102 : 0;
+        input.updateGains();
+        input.setAgc(true);
+        const uint64_t settleSamples = uint64_t(INPUT_RATE) * 250 / 1000;
+        const uint64_t minimumSpacing = settleSamples +
+            uint64_t(INPUT_RATE) * SoftwareAgc::windowMs / 1000;
+        uint64_t delivered = 0, applyAt = 0, retunedAt = 0;
+        double effectiveGain = device->gain, pendingGain = effectiveGain;
+        std::vector<uint64_t> commandsAt;
+        device->onGain = [&](double gain) {
+            commandsAt.push_back(delivered);
+            // Emulate a tuner/driver queue: the next 250 ms still use the old gain.
+            pendingGain = gain;
+            applyAt = delivered + settleSamples;
+        };
+        device->feed = [&](void* buffer, size_t capacity) {
+            if (delivered >= uint64_t(INPUT_RATE) * 4) {
+                input.m_running = false;
+                return 0;
+            }
+            if (retune && !retunedAt && delivered >= uint64_t(INPUT_RATE) * 2) {
+                input.setFrequency(229072000);
+                retunedAt = delivered;
+            }
+            auto* samples = static_cast<DSPCOMPLEX*>(buffer);
+            for (size_t i = 0; i < capacity; ++i) {
+                if (applyAt && delivered + i >= applyAt) effectiveGain = pendingGain;
+                const float amplitude = std::min(1.0, (retunedAt ? .01 : .0001) * std::pow(10.0, effectiveGain / 20));
+                samples[i] = (i & 1) ? DSPCOMPLEX(amplitude, -amplitude)
+                                     : DSPCOMPLEX(-amplitude, amplitude);
+            }
+            delivered += capacity;
+            return int(capacity);
+        };
+        input.m_running = true;
+        input.process(reinterpret_cast<SoapySDR::Stream*>(device));
+        QVERIFY(!commandsAt.empty());
+        for (size_t i = 1; i < commandsAt.size(); ++i) {
+            QVERIFY2(commandsAt[i] - commandsAt[i-1] >= minimumSpacing,
+                     "AGC acted on pre-change samples before settling plus a new window");
+        }
+        if (retune) {
+            const auto next = std::find_if(commandsAt.begin(), commandsAt.end(),
+                                          [&](uint64_t at) { return at > retunedAt; });
+            QVERIFY(next != commandsAt.end());
+            QVERIFY2(*next - retunedAt >= minimumSpacing,
+                     "Retune must discard the old AGC measurement and settle first");
+        }
+        QVERIFY(overload ? device->gain < 102 : device->gain > 0);
+    }
+
+    void quickToggleRetriesGainFailure() {
+        NullRadioController controller;
+        CSoapySdr input(controller);
+        input.m_device = SoapySDR::Device::make("driver=welle_test_gain");
+        auto* device = dynamic_cast<GainDevice*>(input.m_device);
+        QVERIFY(device != nullptr);
+        input.updateGains();
+        input.setAgc(true);
+        device->failGain = true;
+        uint64_t delivered = 0;
+        bool toggled = false;
+        device->feed = [&](void* buffer, size_t capacity) {
+            if (delivered >= uint64_t(INPUT_RATE) * 3) { input.m_running = false; return 0; }
+            if (device->failedWrites && !toggled) {
+                device->failGain = false;
+                // Both GUI changes can happen before the sample thread reads the flag.
+                input.setAgc(false);
+                input.setAgc(true);
+                toggled = true;
+            }
+            auto* samples = static_cast<DSPCOMPLEX*>(buffer);
+            for (size_t i = 0; i < capacity; ++i)
+                samples[i] = (i & 1) ? DSPCOMPLEX(.01f, -.01f) : DSPCOMPLEX(-.01f, .01f);
+            delivered += capacity;
+            return int(capacity);
+        };
+        input.m_running = true;
+        input.process(reinterpret_cast<SoapySDR::Stream*>(device));
+        QVERIFY(toggled);
+        QCOMPARE(device->failedWrites, 1);
+        QVERIFY2(device->writes > 0, "Off/on must retry even between two input blocks");
+    }
+
+    void quantizedClippingReducesGain() {
+        NullRadioController controller;
+        CSoapySdr input(controller);
+        input.m_device = SoapySDR::Device::make("driver=welle_test_gain");
+        auto* device = dynamic_cast<GainDevice*>(input.m_device);
+        QVERIFY(device != nullptr);
+        device->gain = 10;
+        input.updateGains();
+        input.setAgc(true);
+        size_t delivered = 0;
+        device->feed = [&](void* buffer, size_t count) {
+            if (delivered >= size_t(INPUT_RATE)) { input.m_running = false; return 0; }
+            auto* samples = static_cast<DSPCOMPLEX*>(buffer);
+            for (size_t i = 0; i < count; ++i) {
+                // Low RMS but >0.1% terminal ADC codes: raising gain is wrong.
+                // These are the SoapyRTLSDR CF32 values for bytes 0 and 255.
+                if (i % 250 == 0) samples[i] = { -127.4f / 128, 127.6f / 128 };
+                else samples[i] = (i & 1) ? DSPCOMPLEX(.01f, -.01f) : DSPCOMPLEX(-.01f, .01f);
+            }
+            delivered += count;
+            return int(count);
+        };
+        input.m_running = true;
+        input.process(reinterpret_cast<SoapySDR::Stream*>(device));
+        QVERIFY(!device->commands.empty());
+        QVERIFY(device->commands.front() < 10);
+        QCOMPARE(device->gain.load(), 0.0);
+    }
+
+    void invalidGainReadback_data() {
+        QTest::addColumn<double>("readback");
+        QTest::newRow("nan") << std::numeric_limits<double>::quiet_NaN();
+        QTest::newRow("positive-infinity") << std::numeric_limits<double>::infinity();
+        QTest::newRow("negative-infinity") << -std::numeric_limits<double>::infinity();
+    }
+
+    void invalidGainReadback() {
+        QFETCH(double, readback);
+        NullRadioController controller;
+        CSoapySdr input(controller);
+        input.m_device = SoapySDR::Device::make("driver=welle_test_gain");
+        auto* device = dynamic_cast<GainDevice*>(input.m_device);
+        QVERIFY(device != nullptr);
+        device->gain = 10;
+        device->readback = readback;
+        device->overrideReadback = true;
+        input.updateGains();
+        QCOMPARE(input.getGainIndex(), -1);
+        device->gainReads = 0;
+        input.setAgc(true);
+        size_t delivered = 0;
+        device->feed = [&](void* buffer, size_t count) {
+            if (delivered >= size_t(INPUT_RATE) * 2) { input.m_running = false; return 0; }
+            auto* samples = static_cast<DSPCOMPLEX*>(buffer);
+            for (size_t i = 0; i < count; ++i)
+                samples[i] = (i & 1) ? DSPCOMPLEX(.001f, -.001f) : DSPCOMPLEX(-.001f, .001f);
+            delivered += count;
+            return int(count);
+        };
+        input.m_running = true;
+        input.process(reinterpret_cast<SoapySDR::Stream*>(device));
+        QCOMPARE(device->gain.load(), 10.0);
+        QCOMPARE(device->writes.load(), 0);
+        QCOMPARE(device->gainReads, 1); // Fault is latched, not retried per block.
+    }
+
+    void gainReadCadence_data() {
+        QTest::addColumn<int>("mtu");
+        QTest::addColumn<bool>("slow");
+        QTest::addColumn<bool>("singleGain");
+        QTest::newRow("small") << 512 << false << false;
+        QTest::newRow("normal") << 4096 << false << false;
+        QTest::newRow("large") << 18432 << false << false;
+        QTest::newRow("slow-driver") << 4096 << true << false;
+        QTest::newRow("fixed-gain") << 4096 << false << true;
+    }
+
+    void gainReadCadence() {
+        QFETCH(int, mtu);
+        QFETCH(bool, slow);
+        QFETCH(bool, singleGain);
+        NullRadioController controller;
+        CSoapySdr input(controller);
+        input.m_device = SoapySDR::Device::make("driver=welle_test_gain");
+        auto* device = dynamic_cast<GainDevice*>(input.m_device);
+        QVERIFY(device != nullptr);
+        device->gain = 10;
+        device->mtu = mtu;
+        device->slowGain = slow;
+        if (singleGain) device->range = SoapySDR::Range(10, 10);
+        input.updateGains();
+        input.setAgc(true);
+        size_t delivered = 0;
+        device->feed = [&](void* buffer, size_t count) {
+            if (delivered >= size_t(INPUT_RATE) * 2) { input.m_running = false; return 0; }
+            auto* samples = static_cast<DSPCOMPLEX*>(buffer);
+            for (size_t i = 0; i < count; ++i)
+                samples[i] = (i & 1) ? DSPCOMPLEX(.22f, -.22f) : DSPCOMPLEX(-.22f, .22f);
+            delivered += count;
+            return int(count);
+        };
+        input.m_running = true;
+        input.process(reinterpret_cast<SoapySDR::Stream*>(device));
+        // 250 ms settle, then complete 250 ms windows; rounding to whole
+        // blocks may postpone a window, but must never increase the query rate.
+        if (singleGain) QCOMPARE(device->gainReads, 0);
+        else {
+            QVERIFY(device->gainReads >= 6);
+            QVERIFY(device->gainReads <= 7);
+        }
+        QCOMPARE(device->writes.load(), 0);
+        QCOMPARE(device->gain.load(), 10.0);
+    }
+
+    void unrepresentableAgcRange_data() {
+        QTest::addColumn<double>("minimum");
+        QTest::addColumn<double>("maximum");
+        QTest::addColumn<double>("step");
+        QTest::newRow("float-overflow") << -1e308 << 1e308 << 1e300;
+        QTest::newRow("float-collapsed-steps") << 1e8 << (1e8 + 20) << 1.0;
+    }
+
+    void unrepresentableAgcRange() {
+        QFETCH(double, minimum);
+        QFETCH(double, maximum);
+        QFETCH(double, step);
+        NullRadioController controller;
+        CSoapySdr input(controller);
+        input.m_device = SoapySDR::Device::make("driver=welle_test_gain");
+        auto* device = dynamic_cast<GainDevice*>(input.m_device);
+        QVERIFY(device != nullptr);
+        device->range = SoapySDR::Range(minimum, maximum, step);
+        input.updateGains();
+        input.setAgc(true);
+        size_t delivered = 0;
+        device->feed = [&](void* buffer, size_t count) {
+            if (delivered >= size_t(INPUT_RATE)) { input.m_running = false; return 0; }
+            auto* samples = static_cast<DSPCOMPLEX*>(buffer);
+            for (size_t i = 0; i < count; ++i)
+                samples[i] = (i & 1) ? DSPCOMPLEX(.001f, -.001f) : DSPCOMPLEX(-.001f, .001f);
+            delivered += count;
+            return int(count);
+        };
+        input.m_running = true;
+        input.process(reinterpret_cast<SoapySDR::Stream*>(device));
+        QCOMPARE(device->writes.load(), 0);
+        QVERIFY(input.m_agcFault);
+        input.setAgc(false);
+        input.setGain(0);
+        QCOMPARE(device->gain.load(), minimum); // Manual mode keeps the exact table.
     }
 
     void range_data() {
@@ -356,23 +644,11 @@ private slots:
         input.updateGains();
         QVERIFY(input.m_gains == first);
 
-        device->gain = minimum;
-        for (size_t i = 1; i < first.size(); ++i) {
-            input.increaseGain();
+        // Gain table correctness is independent of the removed step helpers.
+        for (size_t i : {size_t(0), first.size() / 2, first.size() - 1}) {
+            input.setGain(int(i));
             QCOMPARE(device->gain.load(), first[i]);
         }
-        const int writesAtMaximum = device->writes;
-        input.increaseGain();
-        QCOMPARE(device->gain.load(), maximum);
-        QCOMPARE(device->writes.load(), writesAtMaximum);
-        for (size_t i = first.size() - 1; i > 0; --i) {
-            input.decreaseGain(); // Overload still reduces gain from the maximum.
-            QCOMPARE(device->gain.load(), first[i-1]);
-        }
-        const int writesAtMinimum = device->writes;
-        input.decreaseGain();
-        QCOMPARE(device->gain.load(), minimum);
-        QCOMPARE(device->writes.load(), writesAtMinimum);
     }
 
     void invalidRange_data() {

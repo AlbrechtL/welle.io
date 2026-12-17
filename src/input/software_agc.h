@@ -80,7 +80,12 @@ public:
     void process(const uint8_t* buf, size_t len);
 
     // Sample thread: float I/Q samples (full scale is an amplitude of 1)
-    void process(const std::complex<float>* buf, size_t count);
+    // clipLevel allows for quantised driver endpoints just below full scale.
+    void process(const std::complex<float>* buf, size_t count, float clipLevel = 0.999f);
+
+    // A complete window is available (does not consume it). Callers can avoid
+    // expensive hardware gain queries until a decision is possible.
+    bool measurementReady() const;
 
     // AGC thread: returns the gain index to use, currentIndex if the gain
     // stays. gainsDb is the gain table of the tuner in ascending order. A

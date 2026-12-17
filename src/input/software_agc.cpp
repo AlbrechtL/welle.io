@@ -76,7 +76,7 @@ void SoftwareAgc::process(const uint8_t* buf, size_t len)
     add(len, bufSum / 128.0, bufSquares / (128.0 * 128.0), bufClipped);
 }
 
-void SoftwareAgc::process(const std::complex<float>* buf, size_t count)
+void SoftwareAgc::process(const std::complex<float>* buf, size_t count, float clipLevel)
 {
     double bufSum = 0;
     double bufSquares = 0;
@@ -87,7 +87,7 @@ void SoftwareAgc::process(const std::complex<float>* buf, size_t count)
         const float im = buf[i].imag();
         bufSum += re + im;
         bufSquares += re * re + im * im;
-        bufClipped += (std::abs(re) >= 0.999f) + (std::abs(im) >= 0.999f);
+        bufClipped += (std::abs(re) >= clipLevel) + (std::abs(im) >= clipLevel);
     }
 
     add(2 * count, bufSum, bufSquares, bufClipped);
@@ -107,6 +107,12 @@ void SoftwareAgc::add(uint64_t values, double valuesSum, double squares, uint64_
     sum += valuesSum;
     sumSquares += squares;
     clipped += clippedValues;
+}
+
+bool SoftwareAgc::measurementReady() const
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return count >= windowValues;
 }
 
 bool SoftwareAgc::takeMeasurement(Measurement& m)

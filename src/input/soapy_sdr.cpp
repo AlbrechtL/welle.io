@@ -78,6 +78,9 @@ CSoapySdr::~CSoapySdr()
 
 void CSoapySdr::setFrequency(int Frequency)
 {
+    std::lock_guard<std::mutex> lock(m_gainMutex);
+    m_agc.reset();
+    ++m_gainGeneration;
     m_freq = Frequency;
     if (m_device != nullptr) {
         m_device->setFrequency(SOAPY_SDR_RX, 0, Frequency);
@@ -307,6 +310,7 @@ int32_t CSoapySdr::getSamplesToRead()
 
 float CSoapySdr::getGain() const
 {
+    std::lock_guard<std::mutex> lock(m_gainMutex);
     if (m_device != nullptr) {
         float g = m_device->getGain(SOAPY_SDR_RX, 0);
         return g;
@@ -318,11 +322,18 @@ float CSoapySdr::getGain() const
 
 int CSoapySdr::getGainIndex() const
 {
+    std::lock_guard<std::mutex> lock(m_gainMutex);
+    return getGainIndexLocked();
+}
+
+int CSoapySdr::getGainIndexLocked() const
+{
     if (m_device == nullptr || m_gains.empty())
         return -1;
 
     // The AGC sets the gains of m_gains, the device may round them
     const double gain = m_device->getGain(SOAPY_SDR_RX, 0);
+    if (!std::isfinite(gain)) return -1;
     size_t index = 0;
     for (size_t i = 1; i < m_gains.size(); i++) {
         if (std::abs(m_gains[i] - gain) < std::abs(m_gains[index] - gain))
@@ -338,6 +349,8 @@ float CSoapySdr::setGain(int32_t gainIndex)
         try {
             m_device->setGain(SOAPY_SDR_RX, 0, m_gains.at(gainIndex));
             m_requestedGain = gainIndex;
+            m_agc.gainChanged();
+            ++m_gainGeneration;
         }
         catch (const out_of_range&) {
             std::clog << "Soapy gain " << gainIndex << " is out of range" << std::endl;
@@ -389,32 +402,6 @@ void CSoapySdr::setClockSource(const std::string& clock_source)
 }
 
 
-void CSoapySdr::increaseGain()
-{
-    if (m_device != nullptr) {
-        const double current_gain = m_device->getGain(SOAPY_SDR_RX, 0);
-        for (const double g : m_gains) {
-            if (g > current_gain) {
-                m_device->setGain(SOAPY_SDR_RX, 0, g);
-                break;
-            }
-        }
-    }
-}
-
-void CSoapySdr::decreaseGain()
-{
-    if (m_device != nullptr) {
-        const double current_gain = m_device->getGain(SOAPY_SDR_RX, 0);
-        for (auto it = m_gains.rbegin(); it != m_gains.rend(); ++it) {
-            if (*it < current_gain) {
-                m_device->setGain(SOAPY_SDR_RX, 0, *it);
-                break;
-            }
-        }
-    }
-}
-
 int32_t CSoapySdr::getGainCount()
 {
     return m_gains.size();
@@ -423,7 +410,11 @@ int32_t CSoapySdr::getGainCount()
 void CSoapySdr::setAgc(bool AGC)
 {
     std::lock_guard<std::mutex> lock(m_gainMutex);
-    m_sw_agc = AGC;
+    if (m_sw_agc.exchange(AGC) != AGC) {
+        m_agc.reset();
+        m_agcFault = false;
+        ++m_gainGeneration;
+    }
 }
 
 //void CSoapySdr::setHwAgc(bool hwAGC)
@@ -483,9 +474,32 @@ void CSoapySdr::workerthread()
 
 void CSoapySdr::process(SoapySDR::Stream *stream)
 {
-    size_t frames = 0;
+    // Hardware writes retain the exact double table; the shared controller
+    // uses float dB values. Keep unusual ranges usable in manual mode.
+    std::vector<float> gainsDb;
+    for (double gain : m_gains) {
+        if (std::abs(gain) > std::numeric_limits<float>::max()) {
+            gainsDb.clear();
+            break;
+        }
+        const float value = static_cast<float>(gain);
+        if (!gainsDb.empty() && value <= gainsDb.back()) {
+            gainsDb.clear();
+            break;
+        }
+        gainsDb.push_back(value);
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_gainMutex);
+        m_agc.reset();
+        m_agcFault = false;
+    }
     while (m_running) {
-        frames++;
+        uint64_t gainGeneration;
+        {
+            std::lock_guard<std::mutex> lock(m_gainMutex);
+            gainGeneration = m_gainGeneration;
+        }
 
         // Stream MTU is in samples, not bytes.
         const size_t mtu = m_device->getStreamMTU(stream);
@@ -520,23 +534,47 @@ void CSoapySdr::process(SoapySDR::Stream *stream)
         else {
             buf.resize(ret);
 
-            if ((frames % 200) == 0) {
+            {
+                // Share the lock with mode/manual changes through the driver
+                // write. A completed switch to manual must be final.
                 std::lock_guard<std::mutex> lock(m_gainMutex);
-                if (m_sw_agc) {
-                    float maxnorm = 0;
-                    for (const DSPCOMPLEX& z : buf) {
-                        if (norm(z) > maxnorm) {
-                            maxnorm = norm(z);
+                if (m_sw_agc && !m_agcFault && m_gains.size() > 1 && !buf.empty() &&
+                        gainGeneration == m_gainGeneration) {
+                    const bool valid = std::all_of(buf.begin(), buf.end(), [](const DSPCOMPLEX& z) {
+                        return std::isfinite(z.real()) && std::isfinite(z.imag());
+                    });
+                    const bool signal = std::any_of(buf.begin(), buf.end(), [](const DSPCOMPLEX& z) {
+                        return z.real() != 0 || z.imag() != 0;
+                    });
+                    if (!valid || !signal) {
+                        m_agc.reset();
+                    }
+                    else {
+                        // SoapyRTLSDR maps terminal 8-bit codes to about
+                        // -0.995/+0.997. Count these near-rail values too;
+                        // the default 0.999 threshold misses both endpoints.
+                        m_agc.process(buf.data(), buf.size(), 0.99f);
+                        // Some gain queries perform synchronous USB/network
+                        // I/O. Only query after a complete measurement window.
+                        if (m_agc.measurementReady()) {
+                            try {
+                                if (gainsDb.size() != m_gains.size() || gainsDb.empty())
+                                    throw std::runtime_error("Gain range cannot be represented by software AGC");
+                                const int current = getGainIndexLocked();
+                                if (current < 0)
+                                    throw std::runtime_error("Invalid SoapySDR gain readback");
+                                const int next = m_agc.nextGainIndex(gainsDb, current);
+                                if (next != current) {
+                                    m_device->setGain(SOAPY_SDR_RX, 0, m_gains.at(next));
+                                    m_agc.gainChanged();
+                                }
+                            }
+                            catch (const std::exception& error) {
+                                std::clog << "Soapy AGC disabled after gain error: " << error.what()
+                                          << "; restart or toggle AGC to retry" << std::endl;
+                                m_agcFault = true;
+                            }
                         }
-                    }
-
-                    const float maxampl = sqrt(maxnorm);
-
-                    if (maxampl > 0.5f) {
-                        decreaseGain();
-                    }
-                    else if (maxampl < 0.1f) {
-                        increaseGain();
                     }
                 }
             }
