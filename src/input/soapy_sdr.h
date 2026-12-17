@@ -28,6 +28,7 @@
 
 #include <atomic>
 #include <thread>
+#include <mutex>
 #include "virtual_input.h"
 #include "ringbuffer.h"
 #include <SoapySDR/Version.hpp>
@@ -80,7 +81,9 @@ private:
     std::string m_clock_source;
     SoapySDR::Device *m_device = nullptr;
     std::atomic<bool> m_running = ATOMIC_VAR_INIT(false);
-    bool m_sw_agc = false;
+    std::atomic<bool> m_sw_agc{false};
+    // Complete a pending automatic gain command before accepting manual control.
+    std::mutex m_gainMutex;
 
     RingBuffer<DSPCOMPLEX> m_sampleBuffer;
     RingBuffer<DSPCOMPLEX> m_spectrumSampleBuffer;
