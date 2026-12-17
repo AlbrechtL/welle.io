@@ -23,6 +23,9 @@
 #include <memory>
 #include <stdexcept>
 #include <limits>
+#include <functional>
+#include <future>
+#include <condition_variable>
 #include <SoapySDR/Errors.hpp>
 #include "input/soapy_sdr.h"
 #include "null_radio_controller.h"
@@ -52,8 +55,10 @@ public:
     GainDevice() { ++liveDevices; }
     ~GainDevice() override { --liveDevices; }
 
-    double gain = 0;
-    int writes = 0;
+    std::atomic<double> gain{0};
+    std::atomic<int> writes{0};
+    std::function<int(void*, size_t)> feed;
+    std::function<void(double)> onGain;
     SoapySDR::Range range = nextRange;
     std::atomic<bool> activated{false};
     double gainAtActivation = -1;
@@ -76,8 +81,9 @@ public:
         activated = true;
         return 0;
     }
-    int readStream(SoapySDR::Stream*, void* const*, size_t, int&,
+    int readStream(SoapySDR::Stream*, void* const* buffers, size_t count, int&,
         long long&, long) override {
+        if (feed) return feed(buffers[0], count);
         QThread::msleep(1);
         return SOAPY_SDR_TIMEOUT;
     }
@@ -100,6 +106,7 @@ public:
             throw std::runtime_error("Unexpected gain channel");
         if (driverFault == "write") throw std::runtime_error("Test gain write failure");
         if (driverFault == "write-out-of-range") throw std::out_of_range("Test driver range failure");
+        if (onGain) onGain(value);
         gain = value;
         ++writes;
     }
@@ -138,6 +145,67 @@ private slots:
         driverFault.clear();
         streamActivations = 0;
         QCOMPARE(liveDevices, 0);
+    }
+
+    void manualGainWaitsForAutomaticCommand() {
+        NullRadioController controller;
+        CSoapySdr input(controller);
+        input.m_device = SoapySDR::Device::make("driver=welle_test_gain");
+        auto* device = dynamic_cast<GainDevice*>(input.m_device);
+        QVERIFY(device != nullptr);
+        input.updateGains();
+        input.setAgc(true);
+        std::mutex gate;
+        std::condition_variable cv;
+        bool automaticPending = false, releaseAutomatic = false;
+        std::atomic<bool> automaticWritten{false};
+        std::thread::id workerId;
+        device->onGain = [&](double) {
+            if (std::this_thread::get_id() != workerId) return;
+            std::unique_lock<std::mutex> lock(gate);
+            automaticPending = true;
+            cv.notify_all();
+            cv.wait(lock, [&] { return releaseAutomatic; });
+            automaticWritten = true;
+        };
+        device->feed = [&](void* buffer, size_t count) {
+            if (automaticWritten) { input.m_running = false; return 0; }
+            auto* samples = static_cast<DSPCOMPLEX*>(buffer);
+            for (size_t i = 0; i < count; ++i)
+                samples[i] = (i & 1) ? DSPCOMPLEX(.001f, -.001f) : DSPCOMPLEX(-.001f, .001f);
+            return int(count);
+        };
+        input.m_running = true;
+        std::thread worker([&] {
+            workerId = std::this_thread::get_id();
+            input.process(reinterpret_cast<SoapySDR::Stream*>(device));
+        });
+        bool reached;
+        {
+            std::unique_lock<std::mutex> lock(gate);
+            reached = cv.wait_for(lock, std::chrono::seconds(3), [&] { return automaticPending; });
+        }
+        // Match the UI: disable AGC, then choose a manual gain. The driver
+        // deliberately holds the automatic write until we release it below.
+        auto manual = std::async(std::launch::async, [&] {
+            input.setAgc(false);
+            input.setGain(0);
+        });
+        const bool finishedEarly = manual.wait_for(std::chrono::milliseconds(200)) == std::future_status::ready;
+        {
+            std::lock_guard<std::mutex> lock(gate);
+            releaseAutomatic = true;
+        }
+        cv.notify_all();
+        if (!reached) input.m_running = false;
+        worker.join();
+        manual.get();
+        // Join before assertions so a regression cannot leave a blocked worker.
+        QVERIFY(reached);
+        QVERIFY2(!finishedEarly, "Manual mode returned while an automatic gain write was still pending");
+        QVERIFY(!input.m_sw_agc);
+        QCOMPARE(device->gain.load(), 0.0);
+        QCOMPARE(device->writes.load(), 2);
     }
 
     void gainStep_data() {
@@ -184,8 +252,8 @@ private slots:
         input.m_gains = gains;
         if (decrease) input.decreaseGain();
         else input.increaseGain();
-        QCOMPARE(device->gain, expected);
-        QCOMPARE(device->writes, writes);
+        QCOMPARE(device->gain.load(), expected);
+        QCOMPARE(device->writes.load(), writes);
         // input's destructor returns the fake device through Device::unmake.
     }
 
@@ -233,7 +301,7 @@ private slots:
             QVERIFY(device != nullptr);
             QTRY_VERIFY_WITH_TIMEOUT(device->activated.load(), 2000);
             QCOMPARE(device->gainAtActivation, expected);
-            QCOMPARE(device->writes, !automatic && index >= 0 && index < 4 ? 1 : 0);
+            QCOMPARE(device->writes.load(), !automatic && index >= 0 && index < 4 ? 1 : 0);
             input.stop();
             if (run == 0) QVERIFY(input.restart());
         }
@@ -291,20 +359,20 @@ private slots:
         device->gain = minimum;
         for (size_t i = 1; i < first.size(); ++i) {
             input.increaseGain();
-            QCOMPARE(device->gain, first[i]);
+            QCOMPARE(device->gain.load(), first[i]);
         }
         const int writesAtMaximum = device->writes;
         input.increaseGain();
-        QCOMPARE(device->gain, maximum);
-        QCOMPARE(device->writes, writesAtMaximum);
+        QCOMPARE(device->gain.load(), maximum);
+        QCOMPARE(device->writes.load(), writesAtMaximum);
         for (size_t i = first.size() - 1; i > 0; --i) {
             input.decreaseGain(); // Overload still reduces gain from the maximum.
-            QCOMPARE(device->gain, first[i-1]);
+            QCOMPARE(device->gain.load(), first[i-1]);
         }
         const int writesAtMinimum = device->writes;
         input.decreaseGain();
-        QCOMPARE(device->gain, minimum);
-        QCOMPARE(device->writes, writesAtMinimum);
+        QCOMPARE(device->gain.load(), minimum);
+        QCOMPARE(device->writes.load(), writesAtMinimum);
     }
 
     void invalidRange_data() {
@@ -331,7 +399,7 @@ private slots:
         input.m_gains = {42};
         QVERIFY_EXCEPTION_THROWN(input.updateGains(), std::runtime_error);
         QVERIFY(input.m_gains.empty());
-        QCOMPARE(device->writes, 0);
+        QCOMPARE(device->writes.load(), 0);
     }
 
     void restartRejectsRange_data() { invalidRange_data(); }
@@ -489,7 +557,7 @@ private slots:
         device = dynamic_cast<GainDevice*>(input.m_device);
         QVERIFY(device != nullptr);
         QTRY_VERIFY_WITH_TIMEOUT(device->activated.load(), 2000);
-        QCOMPARE(device->writes, 0);
+        QCOMPARE(device->writes.load(), 0);
         QCOMPARE(input.m_requestedGain, -1);
         input.stop();
         nextRange = SoapySDR::Range(0, 30, 10);
@@ -498,7 +566,7 @@ private slots:
         QVERIFY(device != nullptr);
         QTRY_VERIFY_WITH_TIMEOUT(device->activated.load(), 2000);
         QCOMPARE(device->gainAtActivation, 0.0);
-        QCOMPARE(device->writes, 0);
+        QCOMPARE(device->writes.load(), 0);
     }
 
 };

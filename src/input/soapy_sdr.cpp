@@ -333,6 +333,7 @@ int CSoapySdr::getGainIndex() const
 
 float CSoapySdr::setGain(int32_t gainIndex)
 {
+    std::lock_guard<std::mutex> lock(m_gainMutex);
     if (m_device != nullptr) {
         try {
             m_device->setGain(SOAPY_SDR_RX, 0, m_gains.at(gainIndex));
@@ -421,6 +422,7 @@ int32_t CSoapySdr::getGainCount()
 
 void CSoapySdr::setAgc(bool AGC)
 {
+    std::lock_guard<std::mutex> lock(m_gainMutex);
     m_sw_agc = AGC;
 }
 
@@ -518,21 +520,24 @@ void CSoapySdr::process(SoapySDR::Stream *stream)
         else {
             buf.resize(ret);
 
-            if (m_sw_agc and (frames % 200) == 0) {
-                float maxnorm = 0;
-                for (const DSPCOMPLEX& z : buf) {
-                    if (norm(z) > maxnorm) {
-                        maxnorm = norm(z);
+            if ((frames % 200) == 0) {
+                std::lock_guard<std::mutex> lock(m_gainMutex);
+                if (m_sw_agc) {
+                    float maxnorm = 0;
+                    for (const DSPCOMPLEX& z : buf) {
+                        if (norm(z) > maxnorm) {
+                            maxnorm = norm(z);
+                        }
                     }
-                }
 
-                const float maxampl = sqrt(maxnorm);
+                    const float maxampl = sqrt(maxnorm);
 
-                if (maxampl > 0.5f) {
-                    decreaseGain();
-                }
-                else if (maxampl < 0.1f) {
-                    increaseGain();
+                    if (maxampl > 0.5f) {
+                        decreaseGain();
+                    }
+                    else if (maxampl < 0.1f) {
+                        increaseGain();
+                    }
                 }
             }
 
