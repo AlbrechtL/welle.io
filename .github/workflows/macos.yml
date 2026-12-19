@@ -57,7 +57,22 @@ jobs:
           # Skip brew's automatic update, which fails on stale third-party
           # taps preinstalled on the runner images (e.g. aws/tap).
           HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: brew install ninja fftw faad2 mpg123 lame librtlsdr airspy dylibbundler
+        run: |
+          dependencies=(ninja fftw faad2 mpg123 lame librtlsdr airspy dylibbundler)
+          # Intel runner images also contain python.org links in /usr/local.
+          # Install required Python formulae explicitly so --overwrite applies:
+          # brew does not pass this flag to transitive dependency installers.
+          if [[ "$(uname -m)" == x86_64 ]]; then
+            # Multiple roots need their union, not only shared dependencies.
+            transitive_dependencies="$(brew deps --union --include-build "${dependencies[@]}")"
+            printf 'Required build dependencies:\n%s\n' "$transitive_dependencies"
+            while IFS= read -r dependency; do
+              case "$dependency" in
+                python|python@*) brew install --overwrite "$dependency" ;;
+              esac
+            done <<< "$transitive_dependencies"
+          fi
+          brew install "${dependencies[@]}"
 
       # All recordings for the tests, odr_dabmod also for the smoke test
       - name: Test data
