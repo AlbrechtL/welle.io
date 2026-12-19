@@ -78,6 +78,10 @@ class CRadioController :
     Q_PROPERTY(QString audioMode MEMBER audioMode NOTIFY audioModeChanged)
     Q_PROPERTY(bool isDAB MEMBER isDAB NOTIFY isDABChanged)
     Q_PROPERTY(float snr MEMBER snr NOTIFY snrChanged)
+    /* BUFFER_ERRORS_UI: proposal pending maintainer approval.
+    Q_PROPERTY(qulonglong bufferErrors MEMBER bufferErrors NOTIFY bufferErrorsChanged)
+    */
+
     Q_PROPERTY(int frequencyCorrection MEMBER frequencyCorrection NOTIFY frequencyCorrectionChanged)
     Q_PROPERTY(float frequencyCorrectionPpm MEMBER frequencyCorrectionPpm NOTIFY frequencyCorrectionPpmChanged)
     Q_PROPERTY(int bitRate MEMBER bitRate NOTIFY bitRateChanged)
@@ -248,6 +252,10 @@ private:
     bool isDAB = false;
     QString audioMode = "";
     float snr = 0;
+    /* BUFFER_ERRORS_UI: proposal pending maintainer approval.
+    qulonglong bufferErrors = 0;
+    */
+
     int frequencyCorrection = 0;
     float frequencyCorrectionPpm = 0.0;
     int bitRate = 0;
@@ -345,6 +353,10 @@ signals:
     void isDABChanged(bool);
     void audioModeChanged(QString);
     void snrChanged(float);
+    /* BUFFER_ERRORS_UI: proposal pending maintainer approval.
+    void bufferErrorsChanged();
+    */
+
     void demodulationMethodChanged(int);
     void recorderChanged();
     void isInputRunningChanged();

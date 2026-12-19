@@ -80,6 +80,14 @@ DashboardCard {
                 value: radioController.isFICCRC ? qsTr("OK") : qsTr("Error")
                 status: radioController.isFICCRC ? Theme.success : Theme.error
             }
+            /* BUFFER_ERRORS_UI: proposal pending maintainer approval.
+            Detail {
+                objectName: "diagnostic.bufferErrors"
+                name: qsTr("Buffer Errors")
+                value: radioController.bufferErrors
+                status: radioController.bufferErrors > 0 ? Theme.warning : Theme.success
+            }
+            */
             Detail {
                 name: qsTr("Frame errors")
                 value: radioController.frameErrors

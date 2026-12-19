@@ -1068,6 +1068,14 @@ void CRadioController::labelTimerTimeout()
 
 void CRadioController::gainTimerTimeout()
 {
+    /* BUFFER_ERRORS_UI: proposal pending maintainer approval.
+    const auto stats = device ? device->bufferStats() : CVirtualInput::BufferStats{};
+    if (bufferErrors != stats.errors) {
+        bufferErrors = stats.errors;
+        emit bufferErrorsChanged();
+    }
+    */
+
     const int index = device ? device->getGainIndex() : -1;
     const float value = index >= 0 ? device->getGain() : 0.0f;
 

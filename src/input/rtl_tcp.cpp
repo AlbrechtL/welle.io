@@ -90,7 +90,10 @@ CRTL_TCP_Client::~CRTL_TCP_Client(void)
 void CRTL_TCP_Client::setFrequency(int newFrequency)
 {
     frequency = newFrequency;
-    discardBytes = size_t(settleMs) * INPUT_RATE * 2 / 1000;
+    {
+        std::lock_guard<std::mutex> lock(sampleMutex);
+        discardBytes = size_t(settleMs) * INPUT_RATE * 2 / 1000;
+    }
     sendVFO(newFrequency);
     agc.reset();
 }
@@ -212,16 +215,28 @@ int32_t CRTL_TCP_Client::getSamplesToRead(void)
 void CRTL_TCP_Client::reset(void)
 {
     std::lock_guard<std::mutex> lock(sampleMutex);
+    ++bufferGeneration;
     sampleBuffer.FlushRingBuffer();
     sampleNetworkBuffer.FlushRingBuffer();
     spectrumSampleBuffer.FlushRingBuffer();
     firstFilledNetworkBuffer = false;
 }
 
+CVirtualInput::BufferStats CRTL_TCP_Client::bufferStats()
+{
+    std::lock_guard<std::mutex> lock(sampleMutex);
+    return bufferStats_;
+}
+
 void CRTL_TCP_Client::receiveData(void)
 {
     std::vector<uint8_t> buffer(8192);
 
+    uint64_t generation;
+    {
+        std::lock_guard<std::mutex> lock(sampleMutex);
+        generation = bufferGeneration;
+    }
     size_t read = 0;
 
     while (sock.valid() && read < buffer.size()) {
@@ -275,6 +290,16 @@ void CRTL_TCP_Client::receiveData(void)
         }
     }
 
+    if (!connected || !rtlsdrRunning) return;
+    // The blocking loop accumulates split reads; disconnect/stop return above.
+    // This resize is defensive, not a promise that short blocks are published.
+    buffer.resize(read);
+    if (firstData && buffer.size() < sizeof(dongle_info_t)) {
+        // Fail closed if a future receive-loop change allows an incomplete header.
+        handleDisconnect();
+        return;
+    }
+
     if (firstData) {
         firstData = false;
 
@@ -316,6 +341,8 @@ void CRTL_TCP_Client::receiveData(void)
             agc.reset();
             sendRate(INPUT_RATE);
             sendVFO(frequency);  
+            // The recognized dongle header is metadata, not six I/Q samples.
+            buffer.erase(buffer.begin(), buffer.begin() + sizeof(dongle_info_t));
         }
         else {
             std::clog << "RTL_TCP_CLIENT: Didn't find the \"RTL0\" magic key." <<
@@ -323,33 +350,44 @@ void CRTL_TCP_Client::receiveData(void)
         }
     }
 
+    publishSamples(buffer, generation);
+}
+
+void CRTL_TCP_Client::publishSamples(const std::vector<uint8_t>& buffer, uint64_t generation)
+{
     // After a retune the server still sends up to about 150 ms of the old
     // frequency. A much stronger previous channel would hide a weak one in
     // the channel scan.
+    bool overrun = false;
     {
         std::lock_guard<std::mutex> lock(sampleMutex);
+        if (generation != bufferGeneration || !rtlsdrRunning || !connected) return;
         const size_t skip = std::min(discardBytes.load(), buffer.size());
         discardBytes -= skip;
-        sampleNetworkBuffer.putDataIntoBuffer(buffer.data() + skip, buffer.size() - skip);
-
-        // First fill the complete buffer to avoid sound outtages if the stream data rate is not stable e.g. over WIFI
-        if(!firstFilledNetworkBuffer) {
-            float bufferFill = (float) sampleNetworkBuffer.GetRingBufferReadAvailable() / sampleNetworkBuffer.GetBufferSize() * 100;
-
-            // Wait for 50% filled buffer
-            if(bufferFill >= 50)
-                firstFilledNetworkBuffer = true;
-
-            if((getMyTime() - oldTime_us > 100e3) || firstFilledNetworkBuffer) {
-                //std::clog << "RTL_TCP_CLIENT: Fill network buffer " << bufferFill << "%" << std::endl;
-                oldTime_us = getMyTime();
-            }
+        const int remaining = int(buffer.size() - skip);
+        if (sampleNetworkBuffer.GetRingBufferWriteAvailable() < remaining) {
+            // A live source cannot wait for an indefinitely slow decoder.
+            // Keep draining TCP so gain measurements do not acquire a backlog
+            // in the server/socket queues. Drop the old local samples together
+            // rather than silently publishing only part of this block.
+            ++bufferGeneration;
+            sampleNetworkBuffer.FlushRingBuffer();
+            sampleBuffer.FlushRingBuffer();
+            spectrumSampleBuffer.FlushRingBuffer();
+            ++bufferStats_.errors;
+            overrun = true;
         }
+        sampleNetworkBuffer.putDataIntoBuffer(buffer.data() + skip, remaining);
+        if (sampleNetworkBuffer.GetRingBufferReadAvailable() >=
+                sampleNetworkBuffer.GetBufferSize() / 2)
+            firstFilledNetworkBuffer = true;
     }
-
+    if (overrun)
+        std::clog << "RTL_TCP_CLIENT: Buffer overrun; discarded buffered I/Q to resume live reception."
+                  << std::endl;
 
     // Level measurement of the software AGC
-    agc.process(buffer.data(), buffer.size());
+    if (rtlsdrRunning && connected) agc.process(buffer.data(), buffer.size());
 }
 
 void CRTL_TCP_Client::handleDisconnect()
@@ -566,57 +604,55 @@ void CRTL_TCP_Client::receiveAndReconnect()
     }
 }
 
+int CRTL_TCP_Client::transferIQ(RingBuffer<uint8_t>& source,
+        RingBuffer<uint8_t>& destination, uint8_t* scratch, int capacity)
+{
+    const int count = std::min(capacity, std::min(source.GetRingBufferReadAvailable(),
+                                                destination.GetRingBufferWriteAvailable())) & ~1;
+    if (count <= 0) return 0;
+    const int read = source.getDataFromBuffer(scratch, count);
+    return destination.putDataIntoBuffer(scratch, read);
+}
+
 #define NETWORK_BUFFER_READ_SAMPLES 32768
 void CRTL_TCP_Client::networkBufferCopy()
 {
     std::vector<uint8_t> tempBuffer(NETWORK_BUFFER_READ_SAMPLES * 2);
+    int64_t nextCopy_us = getMyTime();
 
     while (rtlsdrRunning) {
-        std::unique_lock<std::mutex> lock(sampleMutex);
-        if(!firstFilledNetworkBuffer) {
-            lock.unlock();
+        int amount = 0;
+        int queuedBytes = 0;
+        bool ready = false;
+        {
+            std::lock_guard<std::mutex> lock(sampleMutex);
+            ready = firstFilledNetworkBuffer;
+            if (ready) {
+                amount = transferIQ(sampleNetworkBuffer, sampleBuffer,
+                                    tempBuffer.data(), tempBuffer.size());
+                queuedBytes = sampleNetworkBuffer.GetRingBufferReadAvailable();
+                if (amount > 0) {
+                    spectrumSampleBuffer.putDataIntoBuffer(tempBuffer.data(), amount);
+                }
+            }
+        }
+        if (!ready || (amount == 0 && queuedBytes < 2)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            nextStop_us = getMyTime();
+            nextCopy_us = getMyTime();
             continue;
         }
-
-        int32_t samples = NETWORK_BUFFER_READ_SAMPLES;
-
-        // Figure out the max samples to read from network buffer
-        int32_t samplesInBuffer = sampleNetworkBuffer.GetRingBufferReadAvailable() / 2;
-        if(samplesInBuffer < samples)
-            samples = samplesInBuffer;
-
-        if(samples == 0) {
-            lock.unlock();
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            nextStop_us = getMyTime();
+        if (amount == 0) {
+            // Decoder full: leave the bytes upstream and recheck stop/reset.
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            // Do not accumulate an unbounded catch-up burst during a stall.
+            nextCopy_us = getMyTime();
             continue;
         }
-
-        // Read data
-        int32_t amount = sampleNetworkBuffer.getDataFromBuffer(tempBuffer.data(), 2 * samples);
-
-        // Write data to standard buffers
-        sampleBuffer.putDataIntoBuffer(tempBuffer.data(), amount);
-        spectrumSampleBuffer.putDataIntoBuffer(tempBuffer.data(), amount);
-
-        if(getMyTime() - oldTime_us > 500e3) { // 500 ms
-
-            // float bufferFill = (float) sampleNetworkBuffer.GetRingBufferReadAvailable() / sampleNetworkBuffer.GetBufferSize() * 100;
-            //std::clog << "RTL_TCP_CLIENT: Network buffer fill level " << bufferFill << "%" << std::endl;
-
-            oldTime_us = getMyTime();
-        }
-        lock.unlock();
+        // Recording has its own lock; keep it outside the sample transfer.
         putIntoRecordBuffer(*tempBuffer.data(), amount);
-
-        uint32_t period_us = samples / ((float) INPUT_RATE / 1e6);
-        nextStop_us += period_us;
-        int64_t timeToWait_us = nextStop_us - getMyTime();
-
-        // Send thread to sleep
-        std::this_thread::sleep_for(std::chrono::microseconds(timeToWait_us));
+        const uint32_t period_us = (amount / 2) / ((float) INPUT_RATE / 1e6);
+        nextCopy_us += period_us;
+        std::this_thread::sleep_for(std::chrono::microseconds(nextCopy_us - getMyTime()));
     }
 }
 

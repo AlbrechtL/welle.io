@@ -65,6 +65,9 @@ static void to_json(nlohmann::json& j, const HardwareJson& h) {
         {"name", h.name},
         {"gain", h.gain}
     };
+    /* BUFFER_ERRORS_UI: proposal pending maintainer approval.
+    j["buffererrors"] = h.bufferErrors;
+    */
 }
 
 static void to_json(nlohmann::json& j, const ReceiverJson& r) {

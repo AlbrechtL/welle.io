@@ -45,6 +45,9 @@ struct SoftwareJson {
 struct HardwareJson {
     std::string name;
     float gain = 0.0f;
+    /* BUFFER_ERRORS_UI: proposal pending maintainer approval.
+    uint64_t bufferErrors = 0;
+    */
 };
 
 struct ReceiverJson {

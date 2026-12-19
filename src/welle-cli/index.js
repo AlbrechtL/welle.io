@@ -185,6 +185,10 @@ function muxHeaderTemplate() {
     html += '<th>Date</th>';
     html += '<th><abbr title="Local Time Offset">LTO</abbr></th>';
     html += '<th>FIC CRC Errors</th>';
+    /* BUFFER_ERRORS_UI: proposal pending maintainer approval.
+    html += '<th>Buffer Errors</th>';
+    */
+
     html += '<th>Tuned at</th>';
     html += '<th>FCT0 frame received at</th>';
     html += '</tr>';
@@ -196,6 +200,10 @@ function muxHeaderTemplate() {
     html += '<td>${year}-${month}-${day} ${hour}:${minutes} UTC</td>';
     html += '<td>${lto}</td>';
     html += '<td>${ficcrcerrors}</td>';
+    /* BUFFER_ERRORS_UI: proposal pending maintainer approval.
+    html += '<td>${buffererrors}</td>';
+    */
+
     html += '<td>${lastchannelchange}</td>';
     html += '<td>${lastfct0frame}</td></tr>';
     html += '</table>';
@@ -543,6 +551,11 @@ function populateEnsembleinfo() {
         ens["FrequencyCorrection"] = data.demodulator.frequencycorrection;
         ens["services"] = servicehtml;
         ens["ficcrcerrors"] = data.demodulator.fic.numcrcerrors;
+        /* BUFFER_ERRORS_UI: proposal pending maintainer approval.
+        const hardware = data.receiver.hardware;
+        ens["buffererrors"] = hardware.buffererrors ?? "N/A";
+        */
+
         var lcc = new Date(data.receiver.software.lastchannelchange);
         ens["lastchannelchange"] = lcc.toISOString();
         var lfct0 = new Date(data.demodulator.time_last_fct0_frame);

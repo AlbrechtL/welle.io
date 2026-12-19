@@ -98,6 +98,28 @@ target_include_directories(tst_rtl_tcp PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(tst_rtl_tcp PRIVATE welle_test_common Qt6::Test)
 add_test(NAME unit.rtl_tcp COMMAND tst_rtl_tcp)
 
+add_executable(tst_rtl_tcp_flow unit/tst_rtl_tcp_flow.cpp)
+target_link_libraries(tst_rtl_tcp_flow PRIVATE welle_test_common Qt6::Test)
+# Separate deadlines identify slow or blocked scenarios on CI runners.
+foreach(scenario IN ITEMS
+        sourceCleanup
+        fullDecoderPreservesBytes
+        completePairsOnly
+        pendingReceiveCanBeCancelled
+        incompleteHeaderDisconnect
+        pausedDecoderPreservesBytes
+        initialTuneDiscardsSettlingSamples
+        connectedRetune
+        sustainedOverload
+        agcWithStoppedDecoder
+        bufferErrorStatistics)
+    add_test(NAME unit.rtl_tcp_flow.${scenario}
+        COMMAND tst_rtl_tcp_flow ${scenario} -v1)
+    set_tests_properties(unit.rtl_tcp_flow.${scenario}
+        PROPERTIES LABELS unit TIMEOUT 45)
+endforeach()
+set_tests_properties(unit.rtl_tcp_flow.sustainedOverload PROPERTIES TIMEOUT 240)
+
 add_executable(tst_rational_resampler unit/tst_rational_resampler.cpp)
 target_link_libraries(tst_rational_resampler PRIVATE welle_test_common Qt6::Test)
 add_test(NAME unit.rational_resampler COMMAND tst_rational_resampler)
