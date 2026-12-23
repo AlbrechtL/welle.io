@@ -207,7 +207,6 @@ class OfdmDecoder
         DemodulationMethod frameMethod = DemodulationMethod::Differential;
         CoherentDemodulator coherent;
 
-        const double mer_alpha = 1e-7;
         std::atomic<double> mer = ATOMIC_VAR_INIT(0.0);
 
     public:

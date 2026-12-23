@@ -37,6 +37,8 @@ private slots:
     void dabParams();
     void dabParamsRejectsUnknownMode();
 
+    void utf8Conversion_data();
+    void utf8Conversion();
     void ebuLatinLabel();
     void shortLabel();
     void fig2LabelPreferredWhenComplete();
@@ -85,6 +87,61 @@ void DabConstantsTests::dabParams()
 void DabConstantsTests::dabParamsRejectsUnknownMode()
 {
     QVERIFY_THROWS_EXCEPTION(std::out_of_range, DABParams(5));
+}
+
+void DabConstantsTests::utf8Conversion_data()
+{
+    QTest::addColumn<int>("charset");
+    QTest::addColumn<QByteArray>("input");
+    QTest::addColumn<QByteArray>("expected");
+
+    // Code units are in host byte order, as toUtf8StringUsingCharset() expects
+    const auto ucs2 = [](const char* name, std::initializer_list<char16_t> units,
+                         const char* expectedHex) {
+        QByteArray input;
+        for (const char16_t unit : units)
+            input.append(reinterpret_cast<const char*>(&unit), sizeof(unit));
+        QTest::newRow(name) << (int)CharacterSet::UnicodeUcs2 << input
+                            << QByteArray::fromHex(expectedHex);
+    };
+    ucs2("UCS-2 ASCII", {u'D', u'A', u'B'}, "444142");
+    ucs2("UCS-2 umlaut", {0x00fc}, "c3bc");
+    ucs2("UCS-2 euro sign", {0x20ac}, "e282ac");
+    // First and last code point of each UTF-8 length
+    ucs2("UCS-2 length limits", {0x007f, 0x0080, 0x07ff, 0x0800, 0xffff},
+         "7f" "c280" "dfbf" "e0a080" "efbfbf");
+    ucs2("UCS-2 surrogate pair", {0xd83d, 0xde00}, "f09f9880");
+    ucs2("UCS-2 first and last pair", {0xd800, 0xdc00, 0xdbff, 0xdfff},
+         "f0908080" "f48fbfbf");
+    // Lone surrogates become U+FFFD, the text around them is kept
+    ucs2("UCS-2 lone high surrogate", {u'A', 0xd83d, u'B'}, "41" "efbfbd" "42");
+    ucs2("UCS-2 lone low surrogate", {u'A', 0xde00, u'B'}, "41" "efbfbd" "42");
+    ucs2("UCS-2 high surrogate at the end", {u'A', 0xd83d}, "41" "efbfbd");
+    ucs2("UCS-2 high surrogate before a pair", {0xd83d, 0xd83d, 0xde00},
+         "efbfbd" "f09f9880");
+
+    // EBU Latin: M, ü, €
+    QTest::newRow("EBU Latin") << (int)CharacterSet::EbuLatin
+                               << QByteArray::fromHex("4d99a9")
+                               << QByteArray::fromHex("4d" "c3bc" "e282ac");
+}
+
+void DabConstantsTests::utf8Conversion()
+{
+    QFETCH(int, charset);
+    QFETCH(QByteArray, input);
+    QFETCH(QByteArray, expected);
+
+    const auto cs = static_cast<CharacterSet>(charset);
+    QCOMPARE(QByteArray::fromStdString(
+                 toUtf8StringUsingCharset(input.constData(), cs, input.size())),
+             expected);
+
+    // Without a length the input is zero terminated
+    const QByteArray terminated = input + QByteArray(2, '\0');
+    QCOMPARE(QByteArray::fromStdString(
+                 toUtf8StringUsingCharset(terminated.constData(), cs)),
+             expected);
 }
 
 void DabConstantsTests::ebuLatinLabel()

@@ -95,7 +95,7 @@ class AlsaProgrammeHandler: public ProgrammeHandlerInterface {
                 ao = make_unique<AlsaOutput>(pcm_device.c_str(), 2, rate);
             }
 
-            if (!ao->playPCM(move(audioData))) {
+            if (!ao->playPCM(std::move(audioData))) {
                 /* The device did not take the audio: recreate it on the next
                  * frame, which also retries a failed open. */
                 cerr << "Audio output failed, recreating it" << endl;
@@ -576,7 +576,7 @@ int main(int argc, char **argv)
         if (not in_file->is_ok()) {
             return 1;
         }
-        in = move(in_file);
+        in = std::move(in_file);
     }
 
     if (options.gain == -1) {
@@ -713,7 +713,7 @@ int main(int argc, char **argv)
                             [](int ch) { return !isspace(ch); }).base(), dumpFilePrefix.end());
 
                 WavProgrammeHandler ph(s.serviceId, dumpFilePrefix);
-                phs.emplace(make_pair(s.serviceId, move(ph)));
+                phs.emplace(make_pair(s.serviceId, std::move(ph)));
 
                 auto dumpFileName = dumpFilePrefix + ".msc";
 
@@ -784,6 +784,7 @@ int main(int argc, char **argv)
                 cerr << "**** Trying to tune to " << service_to_tune << endl;
             }
 #else
+            (void)service_to_tune_idx;
             cerr << "Nothing to do, not ALSA support." << endl;
 #endif // defined(HAVE_ALSA)
         }

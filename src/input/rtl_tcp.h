@@ -59,23 +59,23 @@ public:
     ~CRTL_TCP_Client(void);
 
     // Interface methods
-    void setFrequency(int);
-    int getFrequency(void) const;
-    bool restart(void);
-    bool is_ok(void);
+    void setFrequency(int) override;
+    int getFrequency(void) const override;
+    bool restart(void) override;
+    bool is_ok(void) override;
     bool isConnected(void) const override { return connected; }
-    int32_t getSamples(DSPCOMPLEX* V, int32_t size);
-    std::vector<DSPCOMPLEX> getSpectrumSamples(int size);
-    int32_t getSamplesToRead(void);
-    void reset(void);
-    float getGain(void) const;
-    int getGainIndex(void) const;
-    float setGain(int gain);
-    int getGainCount(void);
-    void setAgc(bool AGC);
-    std::string getDescription(void);
-    CDeviceID getID(void);
-    CRecordFormat recordFormat(void) { return CRecordFormat::U8; }
+    int32_t getSamples(DSPCOMPLEX* V, int32_t size) override;
+    std::vector<DSPCOMPLEX> getSpectrumSamples(int size) override;
+    int32_t getSamplesToRead(void) override;
+    void reset(void) override;
+    float getGain(void) const override;
+    int getGainIndex(void) const override;
+    float setGain(int gain) override;
+    int getGainCount(void) override;
+    void setAgc(bool AGC) override;
+    std::string getDescription(void) override;
+    CDeviceID getID(void) override;
+    CRecordFormat recordFormat(void) override { return CRecordFormat::U8; }
 
     // Specific methods
     void setServerAddress(const std::string& serverAddress);
@@ -84,7 +84,7 @@ public:
     RadioControllerInterface& radioController;
 
 private:
-    void stop(void);
+    void stop(void) override;
     void agcTimer(void);
     void receiveData(void);
     void receiveAndReconnect(void);
@@ -112,7 +112,6 @@ private:
     // Received bytes that are dropped (samples of the old frequency)
     std::atomic<size_t> discardBytes{0};
     std::atomic<bool> isAGC{true};
-    bool isHwAGC = false;
     int frequency = kHz(220000);
     RingBuffer<uint8_t> sampleBuffer;
     RingBuffer<uint8_t> sampleNetworkBuffer;

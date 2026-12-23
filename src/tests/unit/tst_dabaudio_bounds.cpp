@@ -92,8 +92,9 @@ private slots:
     void invalidFragment() {
         QFETCH(int, fragment);
         std::atomic<int> frames{0};
-        QVERIFY_EXCEPTION_THROWN(DabAudio(fragment, 8, ProtectionSettings{},
-            std::make_unique<CountFrames>(frames)), std::invalid_argument);
+        QVERIFY_THROWS_EXCEPTION(std::invalid_argument,
+            DabAudio(fragment, 8, ProtectionSettings{},
+                std::make_unique<CountFrames>(frames)));
     }
     void largeLegalFragment() {
         constexpr int fragment = 576 * 64;
